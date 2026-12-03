@@ -500,12 +500,42 @@ body.playing-cursor #game-canvas {
 }
 
 .title-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.22em;
   color: var(--accent-red-hi);
   margin-bottom: 6px;
+}
+
+.title-version-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  background: rgba(20, 26, 32, 0.9);
+  border: 1px solid #4c5b6b;
+  color: #cfe0f0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.title-version-corner {
+  position: fixed;
+  right: 18px;
+  bottom: 14px;
+  padding: 4px 10px;
+  background: rgba(12, 16, 20, 0.78);
+  border: 1px solid #35404c;
+  color: #a8b7c6;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-shadow: 1px 1px 0 #000;
+  pointer-events: none;
 }
 
 .title-heading {
