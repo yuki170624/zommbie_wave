@@ -17,15 +17,12 @@ window.Game = window.Game || {};
     };
     if (def.weaponType === 'gun') {
       inst.ammo = def.magSize;
-      inst.upgradeLv = 1;
       inst.attachments = {
         optic: null,
         light: null,
         mag: null,
         muzzle: null,
       };
-    } else if (def.category === 'weapon' || def.category === 'tool' || def.category === 'armor') {
-      inst.upgradeLv = 1;
     }
     return inst;
   }
@@ -94,28 +91,21 @@ window.Game = window.Game || {};
       return this.hotbar[this.selectedHotbar] || null;
     }
 
-    // Weapon stats with attachments & upgradeLv (Lv.1 -> Lv.100) applied!
+    // Weapon stats with attachments applied
     getWeaponStats(inst) {
       if (!inst) return null;
       const def = G.ITEMS[inst.id];
       if (!def || def.weaponType !== 'gun') return null;
-      const lv = Math.max(1, inst.upgradeLv || 1);
       const att = inst.attachments || {};
-
-      // Powerful smooth damage curve so upgraded guns match high-wave zombies & bosses!
-      const dmgMult = 1 + (lv - 1) * 0.22 + Math.pow(lv - 1, 1.62) * 0.065;
-      let damage = Math.round(def.damage * dmgMult);
-      let spread = def.spread / (1 + Math.min(0.65, (lv - 1) * 0.008));
-      let range = +(def.range + Math.min(20, (lv - 1) * 0.22)).toFixed(1);
-      let magSize = Math.round(def.magSize * (1 + Math.floor((lv - 1) / 4) * 0.10));
-      let fireRate = +(def.fireRate / (1 + Math.min(0.6, (lv - 1) * 0.008))).toFixed(3);
-      let reloadTime = +(def.reloadTime / (1 + Math.min(1.2, (lv - 1) * 0.015))).toFixed(2);
-      let pierce = (def.pierce || 1) + (lv >= 30 ? 1 : 0) + (lv >= 65 ? 1 : 0);
+      let damage = def.damage;
+      let spread = def.spread;
+      let range = def.range;
+      let magSize = def.magSize;
       let hasLight = false;
 
       if (att.optic && G.ITEMS[att.optic]) {
         spread *= G.ITEMS[att.optic].spreadMult || 1;
-        range = +(range + (G.ITEMS[att.optic].rangeAdd || 0)).toFixed(1);
+        range += G.ITEMS[att.optic].rangeAdd || 0;
       }
       if (att.light && G.ITEMS[att.light]) {
         hasLight = !!G.ITEMS[att.light].lightBonus;
@@ -128,88 +118,18 @@ window.Game = window.Game || {};
       }
 
       return {
-        level: lv,
         damage,
-        burnDps: def.burnDps ? Math.round(def.burnDps * dmgMult) : 0,
-        special: def.special || null,
-        blastRadius: def.blastRadius || 0,
-        rarity: def.rarity || 'common',
         spread,
         range,
         magSize,
-        fireRate,
-        reloadTime,
+        fireRate: def.fireRate,
+        reloadTime: def.reloadTime,
         pellets: def.pellets || 1,
-        pierce,
+        pierce: def.pierce || 1,
         auto: !!def.auto,
         ammoType: def.ammoType,
         hasLight,
       };
-    }
-
-    // Melee & Gathering Tool stats (Lv.1 -> Lv.100)
-    getMeleeStats(inst) {
-      if (!inst) return null;
-      const def = G.ITEMS[inst.id];
-      if (!def || def.weaponType !== 'melee') return null;
-      const lv = Math.max(1, inst.upgradeLv || 1);
-      const dmgMult = 1 + (lv - 1) * 0.24 + Math.pow(lv - 1, 1.58) * 0.06;
-      const gatherMult = 1 + (lv - 1) * 0.16;
-      return {
-        level: lv,
-        damage: Math.round(def.damage * dmgMult),
-        fireRate: +(def.fireRate / (1 + Math.min(0.55, (lv - 1) * 0.007))).toFixed(3),
-        range: +(def.range + Math.min(1.4, (lv - 1) * 0.02)).toFixed(2),
-        woodPower: +((def.woodPower || 1) * gatherMult).toFixed(1),
-        stonePower: +((def.stonePower || 1) * gatherMult).toFixed(1),
-        yieldMult: +(1 + (lv - 1) * 0.18).toFixed(2),
-      };
-    }
-
-    // Armor stats (Defense scaling + Infection Resistance + huge Max HP bonus for Lv.1 -> Lv.100!)
-    getArmorStats(inst) {
-      if (!inst) return null;
-      const def = G.ITEMS[inst.id];
-      if (!def || def.category !== 'armor') return null;
-      const lv = Math.max(1, inst.upgradeLv || 1);
-      const baseDef = def.defense || 0.15;
-      // Smoothly approaches up to ~0.44 per armor piece (up to 86% combined with both slots)
-      const defense = Math.min(0.44, baseDef + (1 - baseDef) * (1 - Math.exp(-(lv - 1) * 0.022)) * 0.36);
-      const hpBonus = Math.round((lv - 1) * 18 + Math.pow(lv - 1, 1.42) * 3.8);
-      // Infection resistance per armor piece: Lv.1 (~15-22%) -> Lv.100 (~44%)
-      const baseRes = Math.min(0.24, baseDef * 0.9);
-      const infectionResist = Math.min(0.45, baseRes + (0.45 - baseRes) * (1 - Math.exp(-(lv - 1) * 0.028)));
-      return {
-        level: lv,
-        defense,
-        hpBonus,
-        infectionResist,
-      };
-    }
-
-    upgradeEquipment(cont, idx, includeChest, maxSteps) {
-      const item = this.getSlot(cont, idx);
-      if (!item) return 0;
-      const def = G.ITEMS[item.id];
-      if (!def || (def.category !== 'weapon' && def.category !== 'tool' && def.category !== 'armor')) {
-        return 0;
-      }
-      const steps = Math.max(1, maxSteps || 1);
-      let gained = 0;
-      for (let s = 0; s < steps; s++) {
-        const curLv = item.upgradeLv || 1;
-        if (curLv >= G.MAX_UPGRADE_LEVEL) break;
-        const cost = G.getEquipmentUpgradeCost(item.id, curLv);
-        if (!cost || !this.hasMaterials(cost, includeChest)) break;
-        this.consumeMaterials(cost, includeChest);
-        item.upgradeLv = curLv + 1;
-        gained++;
-      }
-      if (gained > 0 && def.weaponType === 'gun') {
-        const st = this.getWeaponStats(item);
-        item.ammo = st.magSize; // Top up magazine on upgrade!
-      }
-      return gained;
     }
 
     // Add item into player inventory (hotbar + bag) respecting strict stacking rules
@@ -470,41 +390,13 @@ window.Game = window.Game || {};
 
     getTotalDefense() {
       let def = 0;
-      if (this.equip.head) {
-        const st = this.getArmorStats(this.equip.head);
-        if (st) def += st.defense;
+      if (this.equip.head && G.ITEMS[this.equip.head.id]) {
+        def += G.ITEMS[this.equip.head.id].defense || 0;
       }
-      if (this.equip.body) {
-        const st = this.getArmorStats(this.equip.body);
-        if (st) def += st.defense;
+      if (this.equip.body && G.ITEMS[this.equip.body.id]) {
+        def += G.ITEMS[this.equip.body.id].defense || 0;
       }
-      return Math.min(0.86, def);
-    }
-
-    getInfectionResistance() {
-      let res = 0;
-      if (this.equip.head) {
-        const st = this.getArmorStats(this.equip.head);
-        if (st) res += st.infectionResist;
-      }
-      if (this.equip.body) {
-        const st = this.getArmorStats(this.equip.body);
-        if (st) res += st.infectionResist;
-      }
-      return Math.min(0.88, res);
-    }
-
-    getPlayerMaxHp() {
-      let bonus = 0;
-      if (this.equip.head) {
-        const st = this.getArmorStats(this.equip.head);
-        if (st) bonus += st.hpBonus;
-      }
-      if (this.equip.body) {
-        const st = this.getArmorStats(this.equip.body);
-        if (st) bonus += st.hpBonus;
-      }
-      return 100 + bonus;
+      return Math.min(0.65, def);
     }
 
     hasHelmetLight() {

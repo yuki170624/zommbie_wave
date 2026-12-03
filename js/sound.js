@@ -51,50 +51,7 @@ window.Game = window.Game || {};
       let freq = 1100;
       let vol = 0.22;
 
-      if (weaponId === 'flamethrower') {
-        // Whooshing flame jet noise
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(900, now);
-        filter.frequency.exponentialRampToValueAtTime(260, now + 0.14);
-        gain.gain.setValueAtTime(0.14, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-        noise.connect(filter);
-        filter.connect(gain);
-        gain.connect(this.ctx.destination);
-        noise.start(now);
-        noise.stop(now + 0.15);
-        return;
-      }
-
-      if (weaponId === 'railgun') {
-        // High-energy electromagnetic plasma discharge!
-        const osc1 = this.ctx.createOscillator();
-        const g1 = this.ctx.createGain();
-        osc1.type = 'sawtooth';
-        osc1.frequency.setValueAtTime(1450, now);
-        osc1.frequency.exponentialRampToValueAtTime(110, now + 0.36);
-        g1.gain.setValueAtTime(0.28, now);
-        g1.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
-        osc1.connect(g1);
-        g1.connect(this.ctx.destination);
-        osc1.start(now);
-        osc1.stop(now + 0.38);
-        dur = 0.28;
-        freq = 2200;
-        vol = 0.25;
-      } else if (weaponId === 'rpg' || weaponId === 'grenade_launcher') {
-        dur = 0.32;
-        freq = 420;
-        vol = 0.34;
-      } else if (weaponId === 'crossbow') {
-        dur = 0.08;
-        freq = 2100;
-        vol = 0.14;
-      } else if (weaponId === 'lmg') {
-        dur = 0.12;
-        freq = 780;
-        vol = 0.24;
-      } else if (weaponId === 'shotgun') {
+      if (weaponId === 'shotgun') {
         dur = 0.24;
         freq = 520;
         vol = 0.34;
@@ -196,48 +153,20 @@ window.Game = window.Game || {};
       osc.stop(now + 0.1);
     }
 
-    playHit(isKill) {
+    playHit() {
       if (this.muted || !this.ctx) return;
       const now = this.ctx.currentTime;
-      // 1) Low impact thump
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(isKill ? 210 : 175, now);
-      osc.frequency.exponentialRampToValueAtTime(52, now + (isKill ? 0.095 : 0.06));
-      g.gain.setValueAtTime(isKill ? 0.14 : 0.1, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + (isKill ? 0.1 : 0.065));
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(60, now + 0.06);
+      g.gain.setValueAtTime(0.1, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
       osc.connect(g);
       g.connect(this.ctx.destination);
       osc.start(now);
-      osc.stop(now + (isKill ? 0.105 : 0.07));
-
-      // 2) Crisp FPS hitmarker tick (and crisp double-chime on kill!)
-      const tick = this.ctx.createOscillator();
-      const tg = this.ctx.createGain();
-      tick.type = 'triangle';
-      tick.frequency.setValueAtTime(isKill ? 1480 : 1180, now);
-      tick.frequency.exponentialRampToValueAtTime(isKill ? 880 : 720, now + 0.035);
-      tg.gain.setValueAtTime(isKill ? 0.09 : 0.055, now);
-      tg.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-      tick.connect(tg);
-      tg.connect(this.ctx.destination);
-      tick.start(now);
-      tick.stop(now + 0.042);
-
-      if (isKill) {
-        const fin = this.ctx.createOscillator();
-        const fg = this.ctx.createGain();
-        fin.type = 'sine';
-        fin.frequency.setValueAtTime(620, now + 0.035);
-        fin.frequency.exponentialRampToValueAtTime(980, now + 0.11);
-        fg.gain.setValueAtTime(0.085, now + 0.035);
-        fg.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
-        fin.connect(fg);
-        fg.connect(this.ctx.destination);
-        fin.start(now + 0.035);
-        fin.stop(now + 0.135);
-      }
+      osc.stop(now + 0.06);
     }
 
     playPickup() {
@@ -324,59 +253,6 @@ window.Game = window.Game || {};
       g.connect(this.ctx.destination);
       osc.start(now);
       osc.stop(now + 0.15);
-    }
-
-    playInfect() {
-      if (this.muted || !this.ctx) return;
-      const now = this.ctx.currentTime;
-      // Eerie zombie groan + biohazard pulse
-      [0, 0.16].forEach((off, idx) => {
-        const osc = this.ctx.createOscillator();
-        const g = this.ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(idx === 0 ? 155 : 118, now + off);
-        osc.frequency.exponentialRampToValueAtTime(idx === 0 ? 72 : 54, now + off + 0.28);
-        g.gain.setValueAtTime(0.18, now + off);
-        g.gain.exponentialRampToValueAtTime(0.001, now + off + 0.3);
-        osc.connect(g);
-        g.connect(this.ctx.destination);
-        osc.start(now + off);
-        osc.stop(now + off + 0.32);
-      });
-    }
-
-    playCure() {
-      if (this.muted || !this.ctx) return;
-      const now = this.ctx.currentTime;
-      [440, 554.37, 659.25, 880].forEach((f, i) => {
-        const osc = this.ctx.createOscillator();
-        const g = this.ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(f, now + i * 0.075);
-        g.gain.setValueAtTime(0.12, now + i * 0.075);
-        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.075 + 0.22);
-        osc.connect(g);
-        g.connect(this.ctx.destination);
-        osc.start(now + i * 0.075);
-        osc.stop(now + i * 0.075 + 0.24);
-      });
-    }
-
-    playRespawn() {
-      if (this.muted || !this.ctx) return;
-      const now = this.ctx.currentTime;
-      [330, 440, 554.37, 659.25, 880].forEach((f, i) => {
-        const osc = this.ctx.createOscillator();
-        const g = this.ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(f, now + i * 0.08);
-        g.gain.setValueAtTime(0.13, now + i * 0.08);
-        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.08 + 0.26);
-        osc.connect(g);
-        g.connect(this.ctx.destination);
-        osc.start(now + i * 0.08);
-        osc.stop(now + i * 0.08 + 0.28);
-      });
     }
   }
 
