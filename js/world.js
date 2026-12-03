@@ -1244,36 +1244,49 @@ window.Game = window.Game || {};
       this.decals.push({ mesh: m, life, maxLife: life, baseOpacity: opacity || 0.65 });
     }
 
-    // Dynamic traveling flame jet balls for Flamethrower!
-    spawnFlameJet(x, y, z, yaw, range) {
-      const geo = new THREE.BoxGeometry(0.26, 0.26, 0.26);
+    // Dynamic traveling flame jet balls for Flamethrower (per-particle wall raycast so flame NEVER clips through walls/house!)
+    spawnFlameJet(originX, originZ, y, yaw, maxRange) {
+      const geo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
+      const baseRange = maxRange || 13;
       for (let i = 0; i < 4; i++) {
+        const ang = yaw + (Math.random() - 0.5) * 0.44;
+        const dx = Math.sin(ang);
+        const dz = Math.cos(ang);
+        const obs = this.raycastObstacle(originX, originZ, dx, dz, baseRange);
+        const stopDist = obs ? Math.max(0.25, obs.dist - 0.28) : baseRange;
+        const startOffset = Math.min(0.85, stopDist * 0.45);
+        const travelDist = Math.max(0.08, stopDist - startOffset);
+
         const col = i === 0 ? 0xfff099 : i < 3 ? 0xff7b29 : 0xe84820;
         const mat = new THREE.MeshStandardMaterial({
           color: col,
           emissive: col,
-          emissiveIntensity: 3.5,
+          emissiveIntensity: 3.2,
           transparent: true,
           opacity: 0.9,
           depthWrite: false,
           roughness: 0.2,
         });
         const m = new THREE.Mesh(geo, mat);
-        m.position.set(x, y, z);
-        const ang = yaw + (Math.random() - 0.5) * 0.48;
-        const spd = (range || 13) * (1.25 + Math.random() * 0.75);
+        m.position.set(originX + dx * startOffset, y, originZ + dz * startOffset);
+        const life = Math.min(0.32, Math.max(0.06, travelDist / (baseRange * 1.65)));
+        const spd = travelDist / Math.max(0.05, life);
         this.scene.add(m);
         this.particles.push({
           mesh: m,
-          vx: Math.sin(ang) * spd,
-          vy: (Math.random() - 0.35) * 1.4,
-          vz: Math.cos(ang) * spd,
-          gravity: -2.2,
-          growRate: 3.4,
+          vx: dx * spd,
+          vy: (Math.random() - 0.35) * 1.1,
+          vz: dz * spd,
+          gravity: -1.8,
+          growRate: obs ? 2.1 : 3.2,
           fadeMat: mat,
-          life: 0.24 + Math.random() * 0.16,
-          maxLife: 0.4,
+          life,
+          maxLife: life,
         });
+        // If blocked by a wall or house, splash fiery impact sparks on the surface!
+        if (obs && i === 0) {
+          this.spawnDirectionalSpray(obs.x - dx * 0.15, 1.0, obs.z - dz * 0.15, -dx, -dz, 0xff8c29, 3, 2.8, 0.12, true);
+        }
       }
     }
 

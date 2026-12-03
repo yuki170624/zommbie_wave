@@ -179,14 +179,17 @@ window.Game = window.Game || {};
         if (this.ui) this.ui.updateReticle(e.clientX, e.clientY);
       });
 
-      this.canvas.addEventListener('mousedown', (e) => {
+      window.addEventListener('mousedown', (e) => {
         G.sound.init();
         if (this.state !== 'playing' || this.modalOpen) return;
         if (this.player.infected || this.player.deadRespawnTimer > 0) return;
+        // Ignore clicks on HUD buttons (like Mute / Room Code Copy)
+        if (e.target && e.target.closest && e.target.closest('button, input, a, .voxel-panel')) return;
         if (e.button === 0) {
           this.mouse.downLeft = true;
           this.mouse.justPressedLeft = true;
         } else if (e.button === 2) {
+          e.preventDefault();
           this.mouse.downRight = true;
           this.handleRightClickAction();
         }
@@ -206,7 +209,9 @@ window.Game = window.Game || {};
       });
 
       window.addEventListener('contextmenu', (e) => {
-        if (e.target === this.canvas) e.preventDefault();
+        if (this.state === 'playing' && !this.modalOpen) {
+          e.preventDefault();
+        }
       });
 
       window.addEventListener(
@@ -368,6 +373,36 @@ window.Game = window.Game || {};
         this.inv.addItem('turret', 2);
         this.selectHotbar(3);
         this.prepTimer = 1.5;
+      }
+      if (typeof location !== 'undefined' && location.search.indexOf('wall_test=1') !== -1) {
+        this.wallLevel = 20;
+        this.world.buildPerimeterWalls('stone_wall', 20);
+        this.inv.hotbar[0] = G.createItemInstance('rifle', 1);
+        this.inv.hotbar[1] = G.createItemInstance('flamethrower', 1);
+        this.inv.hotbar[2] = G.createItemInstance('rpg', 1);
+        this.inv.hotbar[3] = G.createItemInstance('railgun', 1);
+        this.inv.hotbar[4] = G.createItemInstance('shotgun', 1);
+        this.inv.hotbar[5] = G.createItemInstance('knife', 1);
+        this.inv.addItem('ammo_rifle', 300);
+        this.inv.addItem('ammo_fuel', 300);
+        this.inv.addItem('ammo_rocket', 20);
+        this.inv.addItem('ammo_energy', 30);
+        this.inv.addItem('ammo_shell', 60);
+        this.player.x = 4.6;
+        this.player.z = 0.0;
+        this.prepTimer = 999;
+        // Place stationary-ish test zombies just outside the East perimeter wall (wall is at x = ~6.15)
+        this.spawnZombie('brute');
+        const tz = this.zombies[this.zombies.length - 1];
+        if (tz) {
+          tz.x = 7.6;
+          tz.z = 0.0;
+          tz.speed = 0.01;
+          tz.hp = 500;
+          tz.maxHp = 500;
+          tz.mesh.position.set(tz.x, 0, tz.z);
+        }
+        this.selectHotbar(1); // Start with Flamethrower selected!
       }
     }
 
@@ -557,6 +592,10 @@ window.Game = window.Game || {};
       this.player.fireCooldown = 0;
       this.player.reloadTimer = 0;
       this.player.swingTimer = 0;
+      this.player.recoilAmount = 0;
+      this.player.recoilSpread = 0;
+      this.player.recoilKickYaw = 0;
+      this.player.isAiming = false;
       this.player.infected = false;
       this.player.infectedTimer = 0;
       this.player.infectedAttackCooldown = 0;
@@ -1358,43 +1397,60 @@ window.Game = window.Game || {};
         );
       }
 
-      // --- 1) Flamethrower: Cone Flame Jet + Burn DoT + Stops on & Damages Walls/House! ---
+      // --- 1) Flamethrower: Strict Per-Target Wall/House Occlusion + Wall-Stopped Flame Jet! ---
       if (stats.special === 'flame') {
-        const fx = Math.sin(this.player.yaw);
-        const fz = Math.cos(this.player.yaw);
-        this.world.triggerFlashLight(muzzleX + fx * 2.0, 1.4, muzzleZ + fz * 2.0, 0xff7b29, 5.5, 0.14, 18);
-
+        const fx = Math.sin(shotYaw);
+        const fz = Math.cos(shotYaw);
         const flameObs = this.world.raycastObstacle(this.player.x, this.player.z, fx, fz, stats.range);
-        const effRange = flameObs ? flameObs.dist : stats.range;
+        const effRange = flameObs ? Math.max(0.25, flameObs.dist - 0.1) : stats.range;
 
-        // Traveling volumetric flame balls from muzzle!
-        this.world.spawnFlameJet(muzzleX, 1.02, muzzleZ, this.player.yaw, effRange);
+        const lightDist = Math.min(2.0, effRange * 0.65);
+        this.world.triggerFlashLight(
+          this.player.x + fx * lightDist,
+          1.4,
+          this.player.z + fz * lightDist,
+          0xff7b29,
+          4.2,
+          0.12,
+          15
+        );
 
-        // Hit & Ignite zombies in front of any blocking wall/house
+        // Per-particle wall-checked volumetric flame jet (NEVER penetrates walls or house!)
+        this.world.spawnFlameJet(this.player.x, this.player.z, 1.02, shotYaw, stats.range);
+
+        // Hit & Ignite ONLY zombies with an unobstructed line-of-sight (no wall/house in between!)
         for (const z of this.zombies) {
           if (z.dead) continue;
           const vx = z.x - this.player.x;
           const vz = z.z - this.player.z;
           const dist = Math.hypot(vx, vz);
-          if (dist <= effRange + z.radius) {
-            const dot = dist > 0.01 ? (vx * fx + vz * fz) / dist : 1;
+          if (dist <= stats.range + z.radius * 0.5 && dist > 0.01) {
+            const nx = vx / dist;
+            const nz = vz / dist;
+            const dot = nx * fx + nz * fz;
             if (dot >= 0.78) {
+              const targetObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+              if (targetObs && targetObs.dist < dist - 0.05) continue; // Blocked by wall or house!
               this.damageZombie(z, stats.damage, fx * 0.25, fz * 0.25, false, 'flame');
               z.burnTimer = 4.2;
               z.burnDps = Math.max(z.burnDps || 0, stats.burnDps || Math.round(stats.damage * 0.8));
             }
           }
         }
-        // Hit infected co-op allies with flamethrower!
+        // Hit infected co-op allies with flamethrower (also strictly wall-blocked!)
         if (this.net && this.net.peers.size > 0) {
           for (const peer of this.net.peers.values()) {
             if (!peer.infected || peer.respawning) continue;
             const vx = peer.x - this.player.x;
             const vz = peer.z - this.player.z;
             const dist = Math.hypot(vx, vz);
-            if (dist <= effRange + 0.55) {
-              const dot = dist > 0.01 ? (vx * fx + vz * fz) / dist : 1;
+            if (dist <= stats.range + 0.3 && dist > 0.01) {
+              const nx = vx / dist;
+              const nz = vz / dist;
+              const dot = nx * fx + nz * fz;
               if (dot >= 0.78) {
+                const targetObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+                if (targetObs && targetObs.dist < dist - 0.05) continue;
                 this.damageInfectedPeer(peer, stats.damage, fx * 0.3, fz * 0.3, 'flame');
               }
             }
@@ -1410,10 +1466,13 @@ window.Game = window.Game || {};
           }
         }
 
-        const flameEndX = this.player.x + fx * Math.max(0.6, effRange * 0.85);
-        const flameEndZ = this.player.z + fz * Math.max(0.6, effRange * 0.85);
-        this.world.spawnTracer(muzzleX, 1.05, muzzleZ, flameEndX, 1.0, flameEndZ, 0xff8c29, 0.16, 0.11);
-        this.net.sendAction('tracer', { fx: muzzleX, fz: muzzleZ, tx: flameEndX, tz: flameEndZ, weaponId: itemInst.id });
+        const flameStartDist = Math.min(0.85, effRange * 0.4);
+        const flameStartX = this.player.x + fx * flameStartDist;
+        const flameStartZ = this.player.z + fz * flameStartDist;
+        const flameEndX = this.player.x + fx * Math.max(flameStartDist + 0.1, effRange * 0.92);
+        const flameEndZ = this.player.z + fz * Math.max(flameStartDist + 0.1, effRange * 0.92);
+        this.world.spawnTracer(flameStartX, 1.05, flameStartZ, flameEndX, 1.0, flameEndZ, 0xff8c29, 0.15, 0.1);
+        this.net.sendAction('tracer', { fx: flameStartX, fz: flameStartZ, tx: flameEndX, tz: flameEndZ, weaponId: itemInst.id });
 
         if (itemInst.ammo === 0) this.startReload();
         this.ui.renderAmmoPanel();
@@ -1446,15 +1505,18 @@ window.Game = window.Game || {};
           }
         }
 
-        const ix = this.player.x + dx * impactDist;
-        const iz = this.player.z + dz * impactDist;
+        const ix = this.player.x + dx * Math.max(0.2, impactDist - (obsHit && obsHit.dist <= impactDist + 0.05 ? 0.18 : 0));
+        const iz = this.player.z + dz * Math.max(0.2, impactDist - (obsHit && obsHit.dist <= impactDist + 0.05 ? 0.18 : 0));
 
         // Backblast smoke + Rocket / Grenade blazing trail + Massive Fireball Dome & Shockwave Explosion!
-        this.world.spawnMuzzleVfx(muzzleX, 1.08, muzzleZ, this.player.yaw, 0xff9d3b, true);
+        const rktStartDist = Math.min(0.85, impactDist * 0.45);
+        const rktStartX = this.player.x + dx * rktStartDist;
+        const rktStartZ = this.player.z + dz * rktStartDist;
+        this.world.spawnMuzzleVfx(rktStartX, 1.08, rktStartZ, shotYaw, 0xff9d3b, true);
         this.world.spawnTracer(
-          muzzleX,
+          rktStartX,
           1.08,
-          muzzleZ,
+          rktStartZ,
           ix,
           0.9,
           iz,
@@ -1462,7 +1524,7 @@ window.Game = window.Game || {};
           isRpg ? 0.16 : 0.1,
           0.22
         );
-        this.net.sendAction('tracer', { fx: muzzleX, fz: muzzleZ, tx: ix, tz: iz, weaponId: itemInst.id });
+        this.net.sendAction('tracer', { fx: rktStartX, fz: rktStartZ, tx: ix, tz: iz, weaponId: itemInst.id });
 
         G.sound.playExplosion();
         const blastR = stats.blastRadius || (isRpg ? 5.8 : 3.8);
@@ -1474,6 +1536,11 @@ window.Game = window.Game || {};
           if (z.dead) continue;
           const distE = Math.hypot(z.x - ix, z.z - iz);
           if (distE <= blastR + z.radius) {
+            // Blast wave is blocked by intact walls or house walls!
+            if (distE > 0.1) {
+              const blastObs = this.world.raycastObstacle(ix, iz, (z.x - ix) / distE, (z.z - iz) / distE, distE);
+              if (blastObs && blastObs.dist < distE - 0.05) continue;
+            }
             const falloff = 1 - (distE / (blastR + z.radius)) * 0.42;
             const dmg = Math.round(stats.damage * Math.max(0.55, falloff));
             const nx = distE > 0.01 ? (z.x - ix) / distE : dx;
@@ -1481,12 +1548,16 @@ window.Game = window.Game || {};
             this.damageZombie(z, dmg, nx * (isRpg ? 3.2 : 2.0), nz * (isRpg ? 3.2 : 2.0), false, 'blast');
           }
         }
-        // Splash explosion damage to infected co-op allies!
+        // Splash explosion damage to infected co-op allies (also blocked by walls/house!)
         if (this.net && this.net.peers.size > 0) {
           for (const peer of this.net.peers.values()) {
             if (!peer.infected || peer.respawning) continue;
             const distE = Math.hypot(peer.x - ix, peer.z - iz);
             if (distE <= blastR + 0.55) {
+              if (distE > 0.1) {
+                const blastObs = this.world.raycastObstacle(ix, iz, (peer.x - ix) / distE, (peer.z - iz) / distE, distE);
+                if (blastObs && blastObs.dist < distE - 0.05) continue;
+              }
               const falloff = 1 - (distE / (blastR + 0.55)) * 0.42;
               const dmg = Math.round(stats.damage * Math.max(0.55, falloff));
               const nx = distE > 0.01 ? (peer.x - ix) / distE : dx;
@@ -1552,16 +1623,16 @@ window.Game = window.Game || {};
 
         // Raycast walls, house exterior walls & trucks from player center (never passes through walls!)
         const obsHit = this.world.raycastObstacle(this.player.x, this.player.z, dx, dz, stats.range);
-        const maxDist = obsHit ? obsHit.dist : stats.range;
+        const maxDist = obsHit ? Math.max(0.1, obsHit.dist - 0.04) : stats.range;
 
-        // Find zombies & infected co-op allies hit along ray segment
+        // Find zombies & infected co-op allies hit along ray segment (strictly in front of any wall!)
         const hits = [];
         for (const z of this.zombies) {
           if (z.dead) continue;
           const vx = z.x - this.player.x;
           const vz = z.z - this.player.z;
           const proj = vx * dx + vz * dz;
-          if (proj < 0.25 || proj > maxDist) continue;
+          if (proj < 0.25 || proj >= maxDist) continue;
           const perp = Math.abs(vx * dz - vz * dx);
           if (perp <= z.radius + (isRailgun ? 0.55 : 0.35)) {
             hits.push({ kind: 'zombie', z, dist: proj });
@@ -1573,7 +1644,7 @@ window.Game = window.Game || {};
             const vx = peer.x - this.player.x;
             const vz = peer.z - this.player.z;
             const proj = vx * dx + vz * dz;
-            if (proj < 0.25 || proj > maxDist) continue;
+            if (proj < 0.25 || proj >= maxDist) continue;
             const perp = Math.abs(vx * dz - vz * dx);
             if (perp <= 0.55 + (isRailgun ? 0.55 : 0.35)) {
               hits.push({ kind: 'peer', peer, dist: proj });
@@ -1633,8 +1704,12 @@ window.Game = window.Game || {};
           }
         }
 
-        if (isRailgun) {
-          this.world.spawnShockwaveRing(muzzleX + dx * 1.5, 0.95, muzzleZ + dz * 1.5, 0x4cc9ff, 2.0, 0.22);
+        const startDist = Math.min(0.9, maxDist * 0.5);
+        const trStartX = this.player.x + dx * startDist;
+        const trStartZ = this.player.z + dz * startDist;
+        if (isRailgun && maxDist > 1.2) {
+          const ringDist = Math.min(1.5, maxDist * 0.65);
+          this.world.spawnShockwaveRing(this.player.x + dx * ringDist, 0.95, this.player.z + dz * ringDist, 0x4cc9ff, 2.0, 0.22);
         }
 
         const tracerCol = isRailgun
@@ -1645,9 +1720,9 @@ window.Game = window.Game || {};
               ? 0x6ee2ff
               : 0xfff8cf;
         this.world.spawnTracer(
-          muzzleX,
+          trStartX,
           1.05,
-          muzzleZ,
+          trStartZ,
           endX,
           1.05,
           endZ,
@@ -1655,7 +1730,7 @@ window.Game = window.Game || {};
           isRailgun ? 0.22 : 0.065,
           isRailgun ? 0.22 : 0.085
         );
-        this.net.sendAction('tracer', { fx: muzzleX, fz: muzzleZ, tx: endX, tz: endZ, weaponId: itemInst.id });
+        this.net.sendAction('tracer', { fx: trStartX, fz: trStartZ, tx: endX, tz: endZ, weaponId: itemInst.id });
       }
 
       if (itemInst.ammo === 0) {
@@ -1696,16 +1771,20 @@ window.Game = window.Game || {};
       const fx = Math.sin(this.player.yaw);
       const fz = Math.cos(this.player.yaw);
 
-      // 1) Check zombies & infected co-op allies in front arc
+      // 1) Check zombies & infected co-op allies in front arc (strictly blocked by walls/house!)
       let hitAnything = false;
       for (const z of this.zombies) {
         if (z.dead) continue;
         const dx = z.x - this.player.x;
         const dz = z.z - this.player.z;
         const dist = Math.hypot(dx, dz);
-        if (dist <= range + z.radius) {
-          const dot = (dx * fx + dz * fz) / (dist || 1);
+        if (dist <= range + z.radius && dist > 0.01) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const dot = nx * fx + nz * fz;
           if (dot > 0.2) {
+            const meleeObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+            if (meleeObs && meleeObs.dist < dist - 0.05) continue;
             this.damageZombie(z, mst.damage, fx, fz, false, 'melee');
             hitAnything = true;
           }
@@ -1717,9 +1796,13 @@ window.Game = window.Game || {};
           const dx = peer.x - this.player.x;
           const dz = peer.z - this.player.z;
           const dist = Math.hypot(dx, dz);
-          if (dist <= range + 0.6) {
-            const dot = (dx * fx + dz * fz) / (dist || 1);
+          if (dist <= range + 0.6 && dist > 0.01) {
+            const nx = dx / dist;
+            const nz = dz / dist;
+            const dot = nx * fx + nz * fz;
             if (dot > 0.2) {
+              const meleeObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+              if (meleeObs && meleeObs.dist < dist - 0.05) continue;
               this.damageInfectedPeer(peer, mst.damage, fx, fz, 'melee');
               hitAnything = true;
             }
@@ -2289,7 +2372,7 @@ window.Game = window.Game || {};
       if (this.player.invulnTimer > 0) this.player.invulnTimer -= dt;
       if (this.house.hitFlash > 0) this.house.hitFlash -= dt;
 
-      const recoilDecay = this.player.isAiming ? 0.56 : 0.34;
+      const recoilDecay = this.player.isAiming ? 0.42 : 0.22;
       if (this.player.recoilSpread > 0) {
         this.player.recoilSpread = Math.max(0, this.player.recoilSpread - dt * recoilDecay);
       }
@@ -3132,8 +3215,9 @@ window.Game = window.Game || {};
         return;
       }
 
-      // Low-chance zombie infection roll (scales UP with stronger enemies/waves, scales DOWN with Armor Level!)
-      if (opts && opts.canInfect && !this.player.infected) {
+      // Low-chance zombie infection roll: Online Co-op (2+ players) ONLY — disabled in Solo mode!
+      const isOnlineCoop = this.net && this.net.isOnline() && this.getPlayerCount() >= 2;
+      if (isOnlineCoop && opts && opts.canInfect && !this.player.infected) {
         const infectChance = this.computeInfectionChance(opts.sourceType || 'normal');
         if (Math.random() < infectChance) {
           this.infectPlayer(30.0);
