@@ -198,48 +198,12 @@ window.Game = window.Game || {};
 
     void main() {
       vec2 texel = 1.0 / uResolution;
-      float centerCoC = computeCoC(vUv);
 
-      // Start with razor-sharp FXAA-smoothed scene pixel
+      // Crisp FXAA-smoothed scene pixel (lightweight single-pass, no heavy 12-tap DoF)
       vec3 col = sampleFXAA(vUv, texel);
 
-      // 12-tap Poisson Disk Bokeh DoF only where truly out of focus
-      if (centerCoC > 0.22) {
-        vec2 poisson[12];
-        poisson[0]  = vec2(-0.326, -0.406);
-        poisson[1]  = vec2(-0.840, -0.074);
-        poisson[2]  = vec2(-0.696,  0.457);
-        poisson[3]  = vec2(-0.203,  0.621);
-        poisson[4]  = vec2( 0.962, -0.195);
-        poisson[5]  = vec2( 0.473, -0.480);
-        poisson[6]  = vec2( 0.519,  0.767);
-        poisson[7]  = vec2( 0.185, -0.893);
-        poisson[8]  = vec2( 0.507,  0.064);
-        poisson[9]  = vec2( 0.896,  0.412);
-        poisson[10] = vec2(-0.322, -0.933);
-        poisson[11] = vec2(-0.792, -0.598);
-
-        vec3 acc = col;
-        float totalW = 1.0;
-        for (int i = 0; i < 12; i++) {
-          vec2 sampleUv = clamp(vUv + poisson[i] * texel * centerCoC, vec2(0.001), vec2(0.999));
-          float sampleCoC = computeCoC(sampleUv);
-          // Prevent sharp foreground from bleeding wildly into blurred background, while keeping natural bokeh
-          float w = clamp(sampleCoC / max(centerCoC, 0.001), 0.25, 1.0);
-          vec3 sCol = texture2D(tColor, sampleUv).rgb;
-          // Slight bokeh highlight boost for bright lights in out-of-focus regions
-          float luma = dot(sCol, vec3(0.2126, 0.7152, 0.0722));
-          float highlightW = 1.0 + smoothstep(0.95, 2.2, luma) * 0.55;
-          acc += sCol * (w * highlightW);
-          totalW += w * highlightW;
-        }
-        col = acc / totalW;
-      }
-
-      // Add dual-scale Bloom (tight core glow + wide soft halo)
-      vec3 bloom1 = texture2D(tBloom1, vUv).rgb;
-      vec3 bloom2 = texture2D(tBloom2, vUv).rgb;
-      vec3 bloom = (bloom1 * 0.55 + bloom2 * 0.75) * uBloomStrength;
+      // Lightweight single-scale soft Bloom (restrained glow to prevent glare)
+      vec3 bloom = texture2D(tBloom2, vUv).rgb * uBloomStrength;
 
       // Apply Night Vision Cone mask (outside player's FOV becomes pitch dark at night!)
       float nightVis = computeNightVisionVisibility(vUv);
@@ -249,12 +213,12 @@ window.Game = window.Game || {};
       // Convert scene & bloom through consistent filmic curve (prevents double-gamma washout in Three r147)
       vec3 linCol = pow(max(col, vec3(0.0)), vec3(1.55));
       vec3 linBloom = pow(max(bloom, vec3(0.0)), vec3(1.25));
-      vec3 combined = linCol + linBloom * 0.82;
+      vec3 combined = linCol + linBloom * 0.52;
 
       // Subtle atmospheric vignette for diorama depth
       vec2 centered = vUv - 0.5;
       float vig = 1.0 - dot(centered, centered) * uVignette;
-      combined *= clamp(vig, 0.58, 1.0);
+      combined *= clamp(vig, 0.62, 1.0);
 
       // Exposure + ACES Filmic Tone Mapping
       combined *= uExposure;
@@ -395,13 +359,10 @@ window.Game = window.Game || {};
       if (this.bloomRT2B) this.bloomRT2B.dispose();
 
       this.sceneRT = this.createTarget(this.width, this.height, true);
-      const halfW = Math.max(2, Math.floor(this.width / 2));
-      const halfH = Math.max(2, Math.floor(this.height / 2));
       const quarterW = Math.max(2, Math.floor(this.width / 4));
       const quarterH = Math.max(2, Math.floor(this.height / 4));
 
-      this.bloomRT1A = this.createTarget(halfW, halfH, false);
-      this.bloomRT1B = this.createTarget(halfW, halfH, false);
+      // Lightweight quarter-res bloom targets only (cuts GPU fill-rate significantly!)
       this.bloomRT2A = this.createTarget(quarterW, quarterH, false);
       this.bloomRT2B = this.createTarget(quarterW, quarterH, false);
 
@@ -446,60 +407,33 @@ window.Game = window.Game || {};
       r.clear(true, true, false);
       r.render(scene, camera);
 
-      // 2) Bloom extract (Full -> Half A)
+      // 2) Lightweight Quarter-Res Bloom Extract + 1x Separable Blur (3 passes instead of 7!)
       this.quadMesh.material = this.extractMat;
       this.extractMat.uniforms.tDiffuse.value = this.sceneRT.texture;
-      r.setRenderTarget(this.bloomRT1A);
+      r.setRenderTarget(this.bloomRT2A);
       r.render(this.quadScene, this.quadCamera);
 
-      // 3) Blur Pass 1 (Half resolution tight glow)
       this.quadMesh.material = this.blurMat;
-      this.blurMat.uniforms.uTexelSize.value.set(
-        1.0 / this.bloomRT1A.width,
-        1.0 / this.bloomRT1A.height
-      );
-      this.blurMat.uniforms.tDiffuse.value = this.bloomRT1A.texture;
-      this.blurMat.uniforms.uDirection.value.set(1.25, 0.0);
-      r.setRenderTarget(this.bloomRT1B);
-      r.render(this.quadScene, this.quadCamera);
-
-      this.blurMat.uniforms.tDiffuse.value = this.bloomRT1B.texture;
-      this.blurMat.uniforms.uDirection.value.set(0.0, 1.25);
-      r.setRenderTarget(this.bloomRT1A);
-      r.render(this.quadScene, this.quadCamera);
-
-      // 4) Blur Pass 2 (Quarter resolution wide atmospheric halo)
       this.blurMat.uniforms.uTexelSize.value.set(
         1.0 / this.bloomRT2A.width,
         1.0 / this.bloomRT2A.height
       );
-      this.blurMat.uniforms.tDiffuse.value = this.bloomRT1A.texture;
-      this.blurMat.uniforms.uDirection.value.set(1.6, 0.0);
-      r.setRenderTarget(this.bloomRT2B);
-      r.render(this.quadScene, this.quadCamera);
-
-      this.blurMat.uniforms.tDiffuse.value = this.bloomRT2B.texture;
-      this.blurMat.uniforms.uDirection.value.set(0.0, 1.6);
-      r.setRenderTarget(this.bloomRT2A);
-      r.render(this.quadScene, this.quadCamera);
-
-      // One extra wide pass for silky smooth bloom
       this.blurMat.uniforms.tDiffuse.value = this.bloomRT2A.texture;
-      this.blurMat.uniforms.uDirection.value.set(2.2, 0.0);
+      this.blurMat.uniforms.uDirection.value.set(1.5, 0.0);
       r.setRenderTarget(this.bloomRT2B);
       r.render(this.quadScene, this.quadCamera);
 
       this.blurMat.uniforms.tDiffuse.value = this.bloomRT2B.texture;
-      this.blurMat.uniforms.uDirection.value.set(0.0, 2.2);
+      this.blurMat.uniforms.uDirection.value.set(0.0, 1.5);
       r.setRenderTarget(this.bloomRT2A);
       r.render(this.quadScene, this.quadCamera);
 
-      // 5) Final Composite to Screen (DoF + Multi-scale Bloom + ACES + sRGB)
+      // 3) Final Composite to Screen (FXAA + Restrained Bloom + Night Vision + ACES)
       this.quadMesh.material = this.compositeMat;
       const u = this.compositeMat.uniforms;
       u.tColor.value = this.sceneRT.texture;
       u.tDepth.value = this.sceneRT.depthTexture;
-      u.tBloom1.value = this.bloomRT1A.texture;
+      u.tBloom1.value = this.bloomRT2A.texture;
       u.tBloom2.value = this.bloomRT2A.texture;
       u.uNear.value = camera.near;
       u.uFar.value = camera.far;

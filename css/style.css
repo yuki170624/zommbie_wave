@@ -189,7 +189,7 @@ body.playing-cursor #game-canvas {
   border-color: var(--accent-amber);
 }
 
-/* Custom 360° Ground Reticle (thin white ring + center dot + recoil bloom + FPS hitmarker) */
+/* Custom 360° Ground Reticle (dynamic recoil bloom + Right-Click ADS precision lock + FPS hitmarker) */
 #aim-reticle {
   position: fixed;
   width: 34px;
@@ -200,16 +200,43 @@ body.playing-cursor #game-canvas {
   transform: translate(-50%, -50%) scale(1);
   z-index: 40;
   box-shadow: 0 0 3px rgba(0, 0, 0, 0.85);
-  transition: transform 0.08s ease-out, border-color 0.08s ease-out;
+  transition: width 0.065s ease-out, height 0.065s ease-out, transform 0.07s ease-out, border-color 0.08s ease-out;
+}
+
+#aim-reticle.aiming {
+  border-color: #6ef3ff;
+  border-width: 2px;
+  box-shadow: 0 0 8px rgba(110, 243, 255, 0.7), 0 0 3px rgba(0, 0, 0, 0.9);
+}
+
+#aim-reticle.aiming::after {
+  content: 'AIM';
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 4px);
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #8df6ff;
+  text-shadow: 1px 1px 0 #000;
+}
+
+#aim-reticle.aiming .reticle-dot {
+  background: #8df6ff;
+  width: 4px;
+  height: 4px;
+  box-shadow: 0 0 5px #6ef3ff;
 }
 
 #aim-reticle.recoil {
-  transform: translate(-50%, -50%) scale(1.28);
+  transform: translate(-50%, -50%) scale(1.16);
   border-color: rgba(255, 224, 150, 0.95);
 }
 
 #aim-reticle.recoil-heavy {
-  transform: translate(-50%, -50%) scale(1.56);
+  transform: translate(-50%, -50%) scale(1.32);
   border-color: rgba(255, 148, 72, 1);
   box-shadow: 0 0 10px rgba(255, 130, 50, 0.65);
 }

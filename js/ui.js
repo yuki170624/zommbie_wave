@@ -467,6 +467,20 @@ window.Game = window.Game || {};
       this.el.reticle.style.top = y + 'px';
     }
 
+    updateReticleSpread(isAiming, spreadRad, holdingGun) {
+      const r = this.el.reticle;
+      if (!r) return;
+      r.classList.toggle('aiming', !!isAiming);
+      const px = holdingGun
+        ? Math.round(Math.max(18, Math.min(118, 16 + spreadRad * 215)))
+        : 34;
+      if (this._lastReticlePx !== px) {
+        this._lastReticlePx = px;
+        r.style.width = px + 'px';
+        r.style.height = px + 'px';
+      }
+    }
+
     pulseReticle(heavy) {
       const r = this.el.reticle;
       if (!r) return;

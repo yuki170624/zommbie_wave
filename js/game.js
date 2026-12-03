@@ -38,6 +38,9 @@ window.Game = window.Game || {};
         swingTimer: 0,
         muzzleTimer: 0,
         recoilAmount: 0,
+        recoilSpread: 0,
+        recoilKickYaw: 0,
+        isAiming: false,
         invulnTimer: 0,
         insideHouse: false,
         infected: false,
@@ -194,6 +197,14 @@ window.Game = window.Game || {};
         if (e.button === 2) this.mouse.downRight = false;
       });
 
+      window.addEventListener('blur', () => {
+        this.keys = {};
+        this.mouse.downLeft = false;
+        this.mouse.downRight = false;
+        this.mouse.justPressedLeft = false;
+        this.player.isAiming = false;
+      });
+
       window.addEventListener('contextmenu', (e) => {
         if (e.target === this.canvas) e.preventDefault();
       });
@@ -235,6 +246,10 @@ window.Game = window.Game || {};
       this.player.fireCooldown = 0;
       this.player.reloadTimer = 0;
       this.player.swingTimer = 0;
+      this.player.recoilAmount = 0;
+      this.player.recoilSpread = 0;
+      this.player.recoilKickYaw = 0;
+      this.player.isAiming = false;
       this.player.insideHouse = false;
       this.player.infected = false;
       this.player.infectedTimer = 0;
@@ -1237,8 +1252,34 @@ window.Game = window.Game || {};
       }
     }
 
+    // Compute live bullet spread (rad):
+    // Hip-fire (Left Click only) has wide base spread + heavy recoil bloom!
+    // Aiming (Hold Right Click) reduces spread & recoil noticeably, while still keeping realistic bloom on sustained fire!
+    getCurrentGunSpread(itemInst, stats) {
+      if (!itemInst || !stats) return 0;
+      const base = stats.spread || 0.05;
+      const bloom = this.player.recoilSpread || 0;
+      if (this.player.isAiming) {
+        const adsBase =
+          itemInst.id === 'shotgun'
+            ? Math.max(0.11, base * 0.85)
+            : Math.max(0.036, base * 0.72);
+        return Math.min(0.22, adsBase + bloom * 0.65);
+      }
+      // Hip-fire: noticeably wide & wild when spraying!
+      const hipBase =
+        itemInst.id === 'shotgun'
+          ? Math.max(0.24, base * 1.9)
+          : Math.max(0.135, base * 2.9);
+      return Math.min(0.48, hipBase + bloom);
+    }
+
     fireGun(itemInst, stats) {
       itemInst.ammo -= 1;
+      const isAiming = !!this.player.isAiming;
+      const effectiveSpread = this.getCurrentGunSpread(itemInst, stats);
+      const kickBeforeShot = this.player.recoilKickYaw || 0;
+
       this.player.fireCooldown = stats.fireRate;
       this.player.muzzleTimer = stats.special === 'flame' ? 0.08 : 0.055;
       const mf = this.player.mesh.userData.muzzleFlash;
@@ -1252,16 +1293,44 @@ window.Game = window.Game || {};
             : 0.9 + Math.random() * 0.35;
       mf.scale.set(mfScale, mfScale, mfScale);
 
-      // Kickback recoil + reticle bloom + camera shake + spinning brass shell casing!
+      // Weapon recoil accumulation (Hip-fire builds heavy spread & muzzle jump; Right-click ADS stays tight!)
       const heavyGun =
         stats.special === 'rocket' ||
         stats.special === 'grenade' ||
         stats.special === 'railgun' ||
         itemInst.id === 'shotgun' ||
         itemInst.id === 'marksman';
-      this.player.recoilAmount = Math.min(1.0, (this.player.recoilAmount || 0) + (heavyGun ? 0.85 : 0.38));
-      if (this.ui && this.ui.pulseReticle) this.ui.pulseReticle(heavyGun);
-      this.world.addCameraShake(
+      const recoilPerShot =
+        stats.special === 'rocket' || stats.special === 'railgun'
+          ? 0.14
+          : stats.special === 'grenade' || itemInst.id === 'shotgun' || itemInst.id === 'marksman'
+            ? 0.11
+            : itemInst.id === 'lmg' || itemInst.id === 'rifle'
+              ? 0.068
+              : itemInst.id === 'smg'
+                ? 0.058
+                : stats.special === 'flame'
+                  ? 0.022
+                  : 0.072;
+
+      const recoilMult = isAiming ? 0.48 : 1.0;
+      const maxRecoil = isAiming ? 0.165 : 0.34;
+      this.player.recoilSpread = Math.min(
+        maxRecoil,
+        (this.player.recoilSpread || 0) + recoilPerShot * recoilMult
+      );
+      const yawKickAmp = (heavyGun ? 0.26 : 0.17) * (isAiming ? 0.45 : 1.0);
+      this.player.recoilKickYaw = Math.max(
+        -0.34,
+        Math.min(0.34, (this.player.recoilKickYaw || 0) + (Math.random() - 0.5) * 2 * yawKickAmp)
+      );
+
+      this.player.recoilAmount = Math.min(
+        1.0,
+        (this.player.recoilAmount || 0) + (heavyGun ? 0.85 : 0.42) * (isAiming ? 0.72 : 1.0)
+      );
+      if (this.ui && this.ui.pulseReticle) this.ui.pulseReticle(heavyGun && !isAiming);
+      const shakeBase =
         stats.special === 'rocket'
           ? 0.55
           : stats.special === 'railgun'
@@ -1269,13 +1338,14 @@ window.Game = window.Game || {};
             : stats.special === 'grenade' || itemInst.id === 'shotgun'
               ? 0.28
               : stats.special === 'flame'
-                ? 0.08
-                : 0.11
-      );
+                ? 0.07
+                : 0.13;
+      this.world.addCameraShake(shakeBase * (isAiming ? 0.68 : 1.15));
       G.sound.playShoot(itemInst.id);
 
-      const muzzleX = this.player.x + Math.sin(this.player.yaw) * 0.95;
-      const muzzleZ = this.player.z + Math.cos(this.player.yaw) * 0.95;
+      const shotYaw = this.player.yaw + kickBeforeShot * (isAiming ? 0.55 : 0.85);
+      const muzzleX = this.player.x + Math.sin(shotYaw) * 0.95;
+      const muzzleZ = this.player.z + Math.cos(shotYaw) * 0.95;
 
       // Eject spinning brass/red shell casing for ballistic firearms
       if (!stats.special && itemInst.id !== 'crossbow') {
@@ -1354,7 +1424,7 @@ window.Game = window.Game || {};
       // --- 2) Explosive Launchers (Grenade Launcher & RPG Rocket Launcher!) ---
       if (stats.special === 'rocket' || stats.special === 'grenade') {
         const isRpg = stats.special === 'rocket';
-        const angle = this.player.yaw + (Math.random() - 0.5) * stats.spread * 2;
+        const angle = shotYaw + (Math.random() - 0.5) * effectiveSpread * 1.4;
         const dx = Math.sin(angle);
         const dz = Math.cos(angle);
         const aimDist = Math.hypot(this.mouse.worldX - this.player.x, this.mouse.worldZ - this.player.z);
@@ -1472,8 +1542,8 @@ window.Game = window.Game || {};
       );
 
       for (let p = 0; p < stats.pellets; p++) {
-        const spreadAngle = (Math.random() - 0.5) * stats.spread * 2;
-        const angle = this.player.yaw + spreadAngle;
+        const spreadAngle = (Math.random() - 0.5) * effectiveSpread * 2;
+        const angle = shotYaw + spreadAngle;
         const dx = Math.sin(angle);
         const dz = Math.cos(angle);
 
@@ -2108,6 +2178,17 @@ window.Game = window.Game || {};
       }
 
       // 2) Player movement & aiming (or Respawn Wait / Infected Zombie AI!)
+      const activeSel = this.inv.getSelectedItem();
+      const activeDef = activeSel ? G.ITEMS[activeSel.id] : null;
+      const holdingGun = !!(activeDef && activeDef.weaponType === 'gun');
+      this.player.isAiming =
+        holdingGun &&
+        !this.modalOpen &&
+        !this.player.infected &&
+        this.player.deadRespawnTimer <= 0 &&
+        this.player.reloadTimer <= 0 &&
+        !!this.mouse.downRight;
+
       if (this.player.deadRespawnTimer > 0) {
         this.player.deadRespawnTimer -= dt;
         this.world.updatePlacementGhost(null);
@@ -2124,13 +2205,14 @@ window.Game = window.Game || {};
         if (this.keys['KeyA'] || this.keys['ArrowLeft']) mx -= 1;
         if (this.keys['KeyD'] || this.keys['ArrowRight']) mx += 1;
 
+        const moveSpeed = this.player.speed * (this.player.isAiming ? 0.56 : 1.0);
         const len = Math.hypot(mx, mz);
         if (len > 0) {
           mx /= len;
           mz /= len;
-          this.player.x += mx * this.player.speed * dt;
-          this.player.z += mz * this.player.speed * dt;
-          this.player.walkPhase += dt * 11;
+          this.player.x += mx * moveSpeed * dt;
+          this.player.z += mz * moveSpeed * dt;
+          this.player.walkPhase += dt * (this.player.isAiming ? 6.4 : 11);
         } else {
           this.player.walkPhase = 0;
         }
@@ -2202,10 +2284,28 @@ window.Game = window.Game || {};
         }
       }
 
-      // Timers
+      // Timers & Recoil Recovery
       if (this.player.fireCooldown > 0) this.player.fireCooldown -= dt;
       if (this.player.invulnTimer > 0) this.player.invulnTimer -= dt;
       if (this.house.hitFlash > 0) this.house.hitFlash -= dt;
+
+      const recoilDecay = this.player.isAiming ? 0.56 : 0.34;
+      if (this.player.recoilSpread > 0) {
+        this.player.recoilSpread = Math.max(0, this.player.recoilSpread - dt * recoilDecay);
+      }
+      if (Math.abs(this.player.recoilKickYaw || 0) > 0.001) {
+        this.player.recoilKickYaw += (0 - this.player.recoilKickYaw) * Math.min(1, dt * 13);
+      } else {
+        this.player.recoilKickYaw = 0;
+      }
+
+      // Live reticle bloom & ADS indicator update!
+      if (this.ui && this.ui.updateReticleSpread) {
+        const curSpread = holdingGun
+          ? this.getCurrentGunSpread(activeSel, this.inv.getWeaponStats(activeSel))
+          : 0;
+        this.ui.updateReticleSpread(this.player.isAiming, curSpread, holdingGun);
+      }
 
       if (this.player.muzzleTimer > 0) {
         this.player.muzzleTimer -= dt;
@@ -2222,10 +2322,10 @@ window.Game = window.Game || {};
         }
       }
 
-      // Animate player mesh
+      // Animate player mesh (apply live horizontal recoil kick to character aim!)
       const pm = this.player.mesh;
       pm.position.set(this.player.x, 0, this.player.z);
-      pm.rotation.y = this.player.yaw;
+      pm.rotation.y = this.player.yaw + (this.player.recoilKickYaw || 0);
       const swingLeg = Math.sin(this.player.walkPhase) * 0.45;
       pm.userData.legL.rotation.x = swingLeg;
       pm.userData.legR.rotation.x = -swingLeg;

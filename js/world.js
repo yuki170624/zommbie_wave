@@ -30,63 +30,57 @@ window.Game = window.Game || {};
 
       this.renderer = new THREE.WebGLRenderer({
         canvas: canvas,
-        antialias: true,
+        antialias: false, // FXAA in PostFX handles smoothing at lower GPU cost
         powerPreference: 'high-performance',
       });
       this.renderer.setSize(window.innerWidth, window.innerHeight);
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
       this.renderer.shadowMap.enabled = true;
-      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.1;
+      this.renderer.toneMappingExposure = 0.95;
 
       // Procedural Studio + Outdoor Environment Map for crisp metallic reflections & rich ambient depth
       this.envRT = null;
       this.setupEnvironmentMap();
 
-      // --- Enhanced Multi-Light Setup (Strong Ambient + Dynamic Shadows + Rim Fill) ---
-      this.ambientLight = new THREE.AmbientLight(0xe4f0e0, 0.78);
+      // --- Restrained, Performance-Friendly Lighting Setup ---
+      this.ambientLight = new THREE.AmbientLight(0xdbe8d6, 0.42);
       this.scene.add(this.ambientLight);
 
-      this.hemiLight = new THREE.HemisphereLight(0xd4ecff, 0x3a472d, 0.72);
+      this.hemiLight = new THREE.HemisphereLight(0xc8e4ff, 0x364429, 0.48);
       this.scene.add(this.hemiLight);
 
-      // Primary dynamic sun/moon light casting crisp moving shadows
-      this.sunLight = new THREE.DirectionalLight(0xfff1d0, 1.38);
+      // Single dynamic sun/moon shadow-casting directional light (1024px shadow map for high FPS!)
+      this.sunLight = new THREE.DirectionalLight(0xffecc2, 0.96);
       this.sunLight.position.set(20, 34, 14);
       this.sunLight.castShadow = true;
-      this.sunLight.shadow.mapSize.width = 2048;
-      this.sunLight.shadow.mapSize.height = 2048;
-      const d = 34;
+      this.sunLight.shadow.mapSize.width = 1024;
+      this.sunLight.shadow.mapSize.height = 1024;
+      const d = 32;
       this.sunLight.shadow.camera.left = -d;
       this.sunLight.shadow.camera.right = d;
       this.sunLight.shadow.camera.top = d;
       this.sunLight.shadow.camera.bottom = -d;
       this.sunLight.shadow.camera.near = 2;
-      this.sunLight.shadow.camera.far = 96;
-      this.sunLight.shadow.bias = -0.0005;
-      this.sunLight.shadow.normalBias = 0.035;
+      this.sunLight.shadow.camera.far = 92;
+      this.sunLight.shadow.bias = -0.0006;
+      this.sunLight.shadow.normalBias = 0.04;
       this.scene.add(this.sunLight);
       this.scene.add(this.sunLight.target);
 
-      // Cool opposing rim/fill light to sculpt voxel edges and emphasize 3D depth
-      this.fillLight = new THREE.DirectionalLight(0x9bc4ff, 0.44);
+      // Subtle cool opposing rim/fill light (no shadow cost)
+      this.fillLight = new THREE.DirectionalLight(0x9bc4ff, 0.22);
       this.fillLight.position.set(-20, 16, -16);
       this.scene.add(this.fillLight);
       this.scene.add(this.fillLight.target);
 
-      // Player personal warm glow + Dynamic shadow-casting Tactical SpotLight!
-      this.playerGlowLight = new THREE.PointLight(0xfff1ba, 0.35, 13, 1.5);
+      // Player personal warm glow + Lightweight Tactical SpotLight (no second shadow pass!)
+      this.playerGlowLight = new THREE.PointLight(0xfff1ba, 0.22, 12, 1.6);
       this.scene.add(this.playerGlowLight);
 
-      this.playerSpotLight = new THREE.SpotLight(0xfff5cc, 0.9, 28, Math.PI / 4.2, 0.45, 1.2);
-      this.playerSpotLight.castShadow = true;
-      this.playerSpotLight.shadow.mapSize.width = 1024;
-      this.playerSpotLight.shadow.mapSize.height = 1024;
-      this.playerSpotLight.shadow.camera.near = 0.8;
-      this.playerSpotLight.shadow.camera.far = 32;
-      this.playerSpotLight.shadow.bias = -0.0006;
-      this.playerSpotLight.shadow.normalBias = 0.03;
+      this.playerSpotLight = new THREE.SpotLight(0xfff5cc, 0.55, 26, Math.PI / 4.2, 0.48, 1.3);
+      this.playerSpotLight.castShadow = false;
       this.playerSpotTarget = new THREE.Object3D();
       this.scene.add(this.playerSpotLight);
       this.scene.add(this.playerSpotTarget);
@@ -237,16 +231,16 @@ window.Game = window.Game || {};
       const dummy = new THREE.Object3D();
       const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 
-      // 1) Stepped 3D Voxel Grass Turf Patches (actual 3D depth & crisp voxel shadows across meadows)
-      const turfCount = 340;
+      // 1) Stepped 3D Voxel Grass Turf Patches (lightweight: receive shadows without casting)
+      const turfCount = 190;
       const turfMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         roughness: 0.88,
         metalness: 0.02,
-        envMapIntensity: 0.3,
+        envMapIntensity: 0.24,
       });
       const turfInst = new THREE.InstancedMesh(boxGeo, turfMat, turfCount);
-      turfInst.castShadow = true;
+      turfInst.castShadow = false;
       turfInst.receiveShadow = true;
       const turfCols = [
         new THREE.Color(0x284a24),
@@ -275,16 +269,16 @@ window.Game = window.Game || {};
       if (turfInst.instanceColor) turfInst.instanceColor.needsUpdate = true;
       this.tuftGroup.add(turfInst);
 
-      // 2) Crisp 3D Voxel Tall Grass Blades & Occasional Wildflowers
-      const bladeCount = 380;
+      // 2) Crisp 3D Voxel Tall Grass Blades (lightweight instancing)
+      const bladeCount = 210;
       const bladeMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         roughness: 0.86,
         metalness: 0.02,
-        envMapIntensity: 0.3,
+        envMapIntensity: 0.24,
       });
       const bladeInst = new THREE.InstancedMesh(boxGeo, bladeMat, bladeCount);
-      bladeInst.castShadow = true;
+      bladeInst.castShadow = false;
       bladeInst.receiveShadow = true;
       const bladeCols = [
         new THREE.Color(0x2d5927),
@@ -312,16 +306,16 @@ window.Game = window.Game || {};
       if (bladeInst.instanceColor) bladeInst.instanceColor.needsUpdate = true;
       this.tuftGroup.add(bladeInst);
 
-      // 3) Natural Earth-Toned Pebbles & Soil Clods along Yard & Roads (blends smoothly with PBR soil)
-      const stoneCount = 130;
+      // 3) Natural Earth-Toned Pebbles & Soil Clods (lightweight)
+      const stoneCount = 85;
       const stoneMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         roughness: 0.88,
         metalness: 0.04,
-        envMapIntensity: 0.3,
+        envMapIntensity: 0.24,
       });
       const stoneInst = new THREE.InstancedMesh(boxGeo, stoneMat, stoneCount);
-      stoneInst.castShadow = true;
+      stoneInst.castShadow = false;
       stoneInst.receiveShadow = true;
       const stoneCols = [
         new THREE.Color(0x5e5346),
@@ -1409,12 +1403,12 @@ window.Game = window.Game || {};
         const focusDist = this.camera.position.distanceTo(this.focusTarget);
         this.postfx.setParams({
           focusDist,
-          focusRange: 12.5,
-          maxBlur: 3.6,
-          bloomStrength: 0.58,
-          bloomThreshold: 1.05,
-          exposure: 0.92,
-          vignette: 0.44,
+          focusRange: 14.0,
+          maxBlur: 0.0,
+          bloomStrength: 0.28,
+          bloomThreshold: 1.32,
+          exposure: 0.86,
+          vignette: 0.36,
           nightMask: 0.0,
         });
       }
@@ -1427,23 +1421,23 @@ window.Game = window.Game || {};
       this.nightFactor += (this.targetNight - this.nightFactor) * Math.min(1, dt * 1.4);
       const nf = this.nightFactor;
 
-      // Balanced Strong Ambient & Hemisphere light for clear voxel depth without washout
+      // Restrained, clear Ambient & Hemisphere light (lower glare, clean contrast)
       const dayAmb = new THREE.Color(0xdbe8d6);
       const nightAmb = new THREE.Color(0x4b6a99);
       this.ambientLight.color.copy(dayAmb).lerp(nightAmb, nf);
-      this.ambientLight.intensity = 0.44 - nf * 0.28;
+      this.ambientLight.intensity = 0.36 - nf * 0.22;
 
       this.hemiLight.color.setHex(0xc8e4ff).lerp(new THREE.Color(0x4a70b0), nf);
       this.hemiLight.groundColor.setHex(0x364429).lerp(new THREE.Color(0x111a22), nf);
-      this.hemiLight.intensity = 0.56 - nf * 0.34;
+      this.hemiLight.intensity = 0.44 - nf * 0.26;
 
-      // Dynamic Sun / Moon light with moving angle so shadows glide realistically across terrain!
+      // Dynamic Sun / Moon light with softer peak brightness
       const sunCol = new THREE.Color(0xffecc2).lerp(new THREE.Color(0x8db6f2), nf);
       this.sunLight.color.copy(sunCol);
-      this.sunLight.intensity = 1.08 - nf * 0.72;
+      this.sunLight.intensity = 0.88 - nf * 0.56;
 
-      // Subtle opposing rim/fill light to sculpt voxel edges
-      this.fillLight.intensity = 0.24 - nf * 0.10;
+      // Gentle opposing rim/fill light
+      this.fillLight.intensity = 0.16 - nf * 0.08;
 
       const bgCol = new THREE.Color(0x121d14).lerp(new THREE.Color(0x05090d), nf);
       this.scene.background = bgCol;
@@ -1451,24 +1445,24 @@ window.Game = window.Game || {};
       this.scene.fog.near = 36 - nf * 10;
       this.scene.fog.far = 78 - nf * 26;
 
-      // Base spotlight poles & interior lamp flicker
+      // Base spotlight poles & interior lamp (toned down for eye comfort)
       if (this.houseGroup) {
         const ud = this.houseGroup.userData;
         if (ud.baseLights) {
-          const baseIntensity = 0.25 + nf * 1.85;
+          const baseIntensity = 0.16 + nf * 1.25;
           for (let i = 0; i < ud.baseLights.length; i++) {
-            const flicker = Math.sin(this.lightTime * 4.1 + i * 2.1) * 0.06 * (0.4 + nf);
+            const flicker = Math.sin(this.lightTime * 4.1 + i * 2.1) * 0.04 * (0.4 + nf);
             ud.baseLights[i].intensity = baseIntensity + flicker;
           }
         }
         if (ud.baseBulbs) {
-          const bulbInt = 1.35 + nf * 1.65;
+          const bulbInt = 1.05 + nf * 1.25;
           for (let i = 0; i < ud.baseBulbs.length; i++) {
             ud.baseBulbs[i].emissiveIntensity = bulbInt;
           }
         }
         if (ud.interiorLight) {
-          ud.interiorLight.intensity = 0.85 + Math.sin(this.lightTime * 7.5) * 0.08 + nf * 0.45;
+          ud.interiorLight.intensity = 0.62 + Math.sin(this.lightTime * 7.5) * 0.05 + nf * 0.35;
         }
         if (ud.flagMesh) {
           ud.flagMesh.rotation.y = Math.sin(this.lightTime * 3.4) * 0.16;
@@ -1515,11 +1509,11 @@ window.Game = window.Game || {};
       const dirZ = Math.cos(playerYaw);
       this.playerGlowLight.position.set(playerPos.x, 2.5, playerPos.z);
       if (hasHelmetLight) {
-        this.playerGlowLight.intensity = 0.35 + nf * 2.1;
-        this.playerGlowLight.distance = 17;
+        this.playerGlowLight.intensity = 0.22 + nf * 1.45;
+        this.playerGlowLight.distance = 16;
       } else {
-        this.playerGlowLight.intensity = 0.12 + nf * 1.0;
-        this.playerGlowLight.distance = 11;
+        this.playerGlowLight.intensity = 0.08 + nf * 0.72;
+        this.playerGlowLight.distance = 10;
       }
 
       // Spotlight follows player aim and casts real-time rotating shadows across objects!
@@ -1550,24 +1544,24 @@ window.Game = window.Game || {};
       );
       this.playerSpotLight.angle = Math.min(Math.PI / 2.6, visionHalfRad * 0.95);
       if (hasHelmetLight || hasWeaponLight) {
-        this.playerSpotLight.intensity = 0.7 + nf * 3.8;
-        this.playerSpotLight.distance = visionRange + 6;
-      } else {
-        // Subtle dynamic tactical beam in day, crisp clear beam inside FOV cone at night
-        this.playerSpotLight.intensity = 0.32 + nf * 2.55;
+        this.playerSpotLight.intensity = 0.45 + nf * 2.75;
         this.playerSpotLight.distance = visionRange + 5;
+      } else {
+        // Gentle tactical beam in day, clear comfortable beam inside FOV cone at night
+        this.playerSpotLight.intensity = 0.20 + nf * 1.85;
+        this.playerSpotLight.distance = visionRange + 4;
       }
 
-      // Dynamic muzzle/explosion flash light decay
+      // Dynamic muzzle/explosion flash light decay (slightly restrained so rapid fire isn't blinding)
       if (this.flashTimer > 0) {
         this.flashTimer = Math.max(0, this.flashTimer - dt);
         const ratio = this.flashTimer / Math.max(0.001, this.flashMaxTimer);
-        this.flashLight.intensity = this.flashBaseIntensity * ratio * ratio;
+        this.flashLight.intensity = this.flashBaseIntensity * 0.65 * ratio * ratio;
       } else {
         this.flashLight.intensity = 0;
       }
 
-      // Update Post-Processing parameters dynamically (Razor-sharp play area + Night Vision Cone Mask + HDR Bloom)
+      // Update Post-Processing parameters (Lightweight, restrained bloom, crisp clear image)
       if (this.postfx) {
         this.camera.updateMatrixWorld();
         this._invViewProj.multiplyMatrices(
@@ -1577,12 +1571,12 @@ window.Game = window.Game || {};
         const focusDist = this.camera.position.distanceTo(this.focusTarget);
         this.postfx.setParams({
           focusDist: focusDist,
-          focusRange: 13.5,
-          maxBlur: 3.2,
-          bloomStrength: 0.38 + nf * 0.30,
-          bloomThreshold: 1.28 - nf * 0.22,
-          exposure: 0.88 + nf * 0.14,
-          vignette: 0.30 + nf * 0.12,
+          focusRange: 14.0,
+          maxBlur: 0.0,
+          bloomStrength: 0.22 + nf * 0.16,
+          bloomThreshold: 1.42 - nf * 0.24,
+          exposure: 0.84 + nf * 0.11,
+          vignette: 0.26 + nf * 0.10,
           invViewProj: this._invViewProj,
           playerPos: playerPos,
           playerDir: { x: dirX, z: dirZ },
