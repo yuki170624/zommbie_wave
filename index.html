@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VOXEL BARRACK DEFENSE - 拠点防衛サバイバル</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+  <div id="damage-vignette"></div>
+  <div id="aim-reticle" class="hidden"><div class="reticle-dot"></div></div>
+
+  <!-- ================= TITLE SCREEN (Matches Video Layout) ================= -->
+  <div id="title-screen" class="screen-overlay">
+    <div class="title-left-column">
+      <div class="title-eyebrow">VOXEL BARRACK DEFENSE</div>
+      <h1 class="title-heading">バラック・<br />ディフェンス</h1>
+      <p class="title-sub">家を守り抜き、素材を集めて要塞化せよ。</p>
+
+      <div class="voxel-panel title-card">
+        <label class="field-label" for="callsign-input">コールサイン</label>
+        <input id="callsign-input" class="voxel-input" type="text" value="兵士" maxlength="14" />
+        <button id="btn-start-game" class="voxel-btn voxel-btn-primary">ソロで出撃</button>
+
+        <div class="online-divider"></div>
+        <label class="field-label" for="server-url-input">オンラインサーバー（協力プレイ）</label>
+        <input id="server-url-input" class="voxel-input" type="text" placeholder="wss://example.com:8787" value="ws://localhost:8787" />
+        <button id="btn-connect-server" class="voxel-btn">サーバーに接続</button>
+        <div id="online-status-msg" class="online-status-msg">サーバー未接続時はソロで遊べます。</div>
+        <div id="room-list-box" class="room-list-box hidden"></div>
+      </div>
+
+      <div class="controls-legend">
+        <div><span>WASD</span> 移動</div>
+        <div><span>マウス</span> 照準</div>
+        <div><span>左クリック</span> 射撃・採掘・設置</div>
+        <div><span>右クリック</span> 回復・塀回転</div>
+        <div><span>R</span> リロード / 回転</div>
+        <div><span>1~6 / ホイール</span> 切替</div>
+        <div><span>F</span> アイテム拾う</div>
+        <div><span>E</span> チェスト / 作業台</div>
+        <div><span>Tab</span> インベントリ</div>
+        <div><span>Esc</span> メニュー</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= IN-GAME HUD ================= -->
+  <div id="hud" class="hidden">
+    <!-- Top Left: Player Status -->
+    <div class="hud-top-left voxel-panel">
+      <div class="hud-player-name" id="hud-player-name">兵士</div>
+      <div class="voxel-bar-wrap hp-bar-wrap">
+        <div class="voxel-bar-fill hp-fill" id="hud-hp-fill" style="width: 100%"></div>
+        <span class="voxel-bar-text" id="hud-hp-text">HP 100</span>
+      </div>
+      <div class="hud-score-row">
+        撃破 <strong id="hud-kills">0</strong> ・ スコア <strong id="hud-score">0</strong>
+      </div>
+      <div class="hud-equip-mini">
+        <div class="equip-mini-box" id="hud-head-label">頭部なし</div>
+        <div class="equip-mini-box" id="hud-body-label">胴体なし</div>
+      </div>
+    </div>
+
+    <!-- Top Center: House Durability + Wave + Boss HP -->
+    <div class="hud-top-center">
+      <div class="house-hp-header">
+        <span>家の耐久 <em id="hud-house-lv">Lv.1</em></span>
+        <span id="hud-house-hp-text">1200 / 1200</span>
+      </div>
+      <div class="voxel-bar-wrap house-bar-wrap" id="hud-house-bar-wrap">
+        <div class="voxel-bar-fill house-fill" id="hud-house-fill" style="width: 100%"></div>
+      </div>
+      <div class="wave-status-line">
+        <span class="day-badge" id="hud-day-badge">昼</span>
+        <span id="hud-wave-text">ウェーブ 1 ・ 準備中 6秒</span>
+      </div>
+      <div class="boss-bar-container hidden" id="hud-boss-wrap">
+        <div class="boss-name" id="hud-boss-name">肥大化マッチョ</div>
+        <div class="voxel-bar-wrap boss-bar-wrap">
+          <div class="voxel-bar-fill boss-fill" id="hud-boss-fill" style="width: 100%"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top Right: Event Feed & Mute -->
+    <div class="hud-top-right">
+      <button id="btn-mute" class="voxel-btn voxel-btn-mini" title="効果音 ON/OFF">音: ON</button>
+      <div id="notice-feed"></div>
+    </div>
+
+    <!-- Center Bottom Context Prompt -->
+    <div id="world-prompt" class="hidden"></div>
+
+    <!-- Bottom Left: Vertical Weapon/Item Hotbar (Video Layout) -->
+    <div class="hud-bottom-left">
+      <div id="hotbar-list" class="hotbar-vertical"></div>
+      <div class="hud-keyhints">
+        [ホイール / 1~6] 切替 ・ [Tab] インベントリ ・ [R] リロード/回転 ・ [F] 拾う ・ [E] 室内設備
+      </div>
+    </div>
+
+    <!-- Bottom Center: Connection Status (Video Layout) -->
+    <div id="net-status-bar">ソロ (ローカル)</div>
+
+    <!-- Bottom Right: Active Weapon / Ammo / Inside House Indicator -->
+    <div class="hud-bottom-right">
+      <div id="inside-house-badge" class="hidden">家の中（屋根透過中） [E] チェスト / 作業台</div>
+      <div class="voxel-panel ammo-panel" id="hud-ammo-panel">
+        <div class="ammo-weapon-name" id="hud-weapon-name">ハンドガン</div>
+        <div class="ammo-attachments" id="hud-weapon-atts"></div>
+        <div class="ammo-count-row">
+          <span class="ammo-mag" id="hud-ammo-mag">12</span>
+          <span class="ammo-sep">/</span>
+          <span class="ammo-res" id="hud-ammo-res">48</span>
+        </div>
+        <div class="reload-bar-wrap hidden" id="hud-reload-wrap">
+          <div class="reload-bar-fill" id="hud-reload-fill"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= INVENTORY / CHEST / CRAFT / HOUSE MODAL ================= -->
+  <div id="game-modal" class="modal-backdrop hidden">
+    <div class="voxel-panel modal-window">
+      <div class="modal-header">
+        <div class="modal-tabs">
+          <button class="modal-tab active" data-tab="inventory">インベントリ</button>
+          <button class="modal-tab" data-tab="chest" id="tab-btn-chest">家のチェスト</button>
+          <button class="modal-tab" data-tab="craft">クラフト（塀・罠・道具・パーツ）</button>
+          <button class="modal-tab" data-tab="house">家の強化・修理</button>
+          <button class="modal-tab" data-tab="custom">武器アタッチメント</button>
+        </div>
+        <button id="btn-close-modal" class="voxel-btn voxel-btn-mini">閉じる [Esc]</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Left Pane (Contextual by tab) -->
+        <div class="modal-left-pane" id="modal-left-pane">
+          <!-- Chest View -->
+          <div id="pane-chest" class="tab-pane hidden">
+            <div class="pane-title-row">
+              <h3>家のチェスト <span id="chest-cap-label">(18マス)</span></h3>
+              <span class="pane-hint">Shift+クリック / ドラッグで出し入れ</span>
+            </div>
+            <div id="chest-locked-msg" class="locked-banner hidden">
+              チェストを使うには、家の南口から家の中に入ってください。
+            </div>
+            <div id="chest-grid" class="item-grid grid-6"></div>
+          </div>
+
+          <!-- Craft View -->
+          <div id="pane-craft" class="tab-pane hidden">
+            <div class="pane-title-row">
+              <h3>クラフト</h3>
+              <div class="craft-filter-btns">
+                <button class="craft-cat active" data-cat="all">すべて</button>
+                <button class="craft-cat" data-cat="defense">塀・罠</button>
+                <button class="craft-cat" data-cat="tool">ツール</button>
+                <button class="craft-cat" data-cat="attachment">アタッチメント</button>
+                <button class="craft-cat" data-cat="supply">弾薬・装備</button>
+              </div>
+            </div>
+            <div class="craft-note" id="craft-chest-note"></div>
+            <div id="craft-list" class="craft-list"></div>
+          </div>
+
+          <!-- House Upgrade View -->
+          <div id="pane-house" class="tab-pane hidden">
+            <div class="pane-title-row">
+              <h3>家のレベルアップ・修理</h3>
+            </div>
+            <div id="house-upgrade-content" class="house-upgrade-content"></div>
+          </div>
+
+          <!-- Weapon Attachment Customizer View -->
+          <div id="pane-custom" class="tab-pane hidden">
+            <div class="pane-title-row">
+              <h3>武器アタッチメント装着</h3>
+              <span class="pane-hint">インベントリで直接ドラッグ装着も可能</span>
+            </div>
+            <div id="custom-weapon-content" class="custom-weapon-content"></div>
+          </div>
+
+          <!-- Inventory Overview Help (shown on 'inventory' tab) -->
+          <div id="pane-info" class="tab-pane">
+            <div class="pane-title-row">
+              <h3>装備・ルールガイド</h3>
+            </div>
+            <div class="guide-box">
+              <div class="guide-block">
+                <div class="guide-title">インベントリ仕様</div>
+                <ul>
+                  <li>1マスにつき1種類のアイテムを収納できます。</li>
+                  <li><strong>素材・弾薬・回復薬・塀・罠・アタッチメント</strong>は同じアイテムを重ねて（スタック）収納できます。</li>
+                  <li><strong>武器・つるはし・斧・防具</strong>は重ねられません（1マスに1個）。</li>
+                </ul>
+              </div>
+              <div class="guide-block">
+                <div class="guide-title">操作テクニック</div>
+                <ul>
+                  <li><strong>ドラッグ＆ドロップ</strong>：マス移動・スタック合算・銃へアタッチメント装着</li>
+                  <li><strong>右クリック</strong>：回復薬を使う / 防具を装備する</li>
+                  <li><strong>Shift + クリック</strong>：チェストと素早く出し入れ</li>
+                </ul>
+              </div>
+              <div class="guide-block">
+                <div class="guide-title">所持素材サマリー</div>
+                <div id="mat-summary-grid" class="mat-summary-grid"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Pane: Always Player Equipment + Hotbar + 6x5 Bag Inventory -->
+        <div class="modal-right-pane">
+          <div class="pane-title-row">
+            <h3>装備・ホットバー</h3>
+            <span class="pane-hint">1~6キーで即装備</span>
+          </div>
+          <div class="equip-and-hotbar">
+            <div class="equip-slots-row">
+              <div class="slot-col">
+                <div class="slot-cap">頭部</div>
+                <div class="inv-slot" data-cont="equip" data-idx="head" id="slot-equip-head"></div>
+              </div>
+              <div class="slot-col">
+                <div class="slot-cap">胴体</div>
+                <div class="inv-slot" data-cont="equip" data-idx="body" id="slot-equip-body"></div>
+              </div>
+              <div class="hotbar-modal-wrap">
+                <div class="slot-cap">ホットバー (1〜6)</div>
+                <div id="modal-hotbar-grid" class="item-grid grid-6"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="pane-title-row" style="margin-top: 10px;">
+            <h3>インベントリ (6×5)</h3>
+            <span class="pane-hint">素材は重複可 / 武器は1マス1個</span>
+          </div>
+          <div id="bag-grid" class="item-grid grid-6"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Tooltip -->
+  <div id="item-tooltip" class="voxel-panel hidden"></div>
+
+  <!-- ================= PAUSE MODAL ================= -->
+  <div id="pause-modal" class="modal-backdrop hidden">
+    <div class="voxel-panel small-modal">
+      <h2>メニュー</h2>
+      <button id="btn-resume" class="voxel-btn voxel-btn-primary">再開</button>
+      <button id="btn-restart-pause" class="voxel-btn">最初からやり直す</button>
+      <button id="btn-to-title" class="voxel-btn">タイトルへ戻る</button>
+    </div>
+  </div>
+
+  <!-- ================= GAME OVER MODAL ================= -->
+  <div id="gameover-modal" class="modal-backdrop hidden">
+    <div class="voxel-panel small-modal gameover-card">
+      <div class="gameover-accent"></div>
+      <div class="gameover-eyebrow">GAME OVER</div>
+      <h2>拠点陥落</h2>
+      <p id="gameover-reason" class="gameover-reason">家の耐久値が 0 になった...</p>
+      <div class="result-stats">
+        <div class="res-row"><span>到達ウェーブ</span><strong id="res-wave">1</strong></div>
+        <div class="res-row"><span>ゾンビ撃破数</span><strong id="res-kills">0</strong></div>
+        <div class="res-row"><span>家の到達レベル</span><strong id="res-house-lv">Lv.1</strong></div>
+        <div class="res-row"><span>最終スコア</span><strong id="res-score">0</strong></div>
+      </div>
+      <button id="btn-retry" class="voxel-btn voxel-btn-primary">もう一度防衛する</button>
+      <button id="btn-gameover-title" class="voxel-btn">タイトルへ戻る</button>
+    </div>
+  </div>
+
+  <!-- Scripts (works both on http://localhost and file://) -->
+  <script src="lib/three.min.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/sound.js"></script>
+  <script src="js/inventory.js"></script>
+  <script src="js/voxels.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/game.js"></script>
+  <script src="js/ui.js"></script>
+</body>
+</html>

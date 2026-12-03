@@ -1,0 +1,12 @@
+{
+  "name": "voxel-barrack-defense-server",
+  "version": "1.0.0",
+  "description": "Online Co-op WebSocket Server for Voxel Barrack Defense",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

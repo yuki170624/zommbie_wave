@@ -1,0 +1,419 @@
+// ============================================================
+// VOXEL BARRACK DEFENSE - Grid Inventory, Equipment & House Chest
+// ============================================================
+window.Game = window.Game || {};
+
+(function (G) {
+  'use strict';
+
+  function createItemInstance(itemId, count) {
+    const def = G.ITEMS[itemId];
+    if (!def) return null;
+    const isStackable = !!def.stackable;
+    const maxStack = isStackable ? (def.maxStack || 64) : 1;
+    const inst = {
+      id: itemId,
+      count: isStackable ? Math.min(maxStack, Math.max(1, count || 1)) : 1,
+    };
+    if (def.weaponType === 'gun') {
+      inst.ammo = def.magSize;
+      inst.attachments = {
+        optic: null,
+        light: null,
+        mag: null,
+        muzzle: null,
+      };
+    }
+    return inst;
+  }
+
+  class InventorySystem {
+    constructor() {
+      this.hotbarSize = 6;
+      this.bagSize = 30; // 6x5 grid matching video
+      this.hotbar = new Array(this.hotbarSize).fill(null);
+      this.bag = new Array(this.bagSize).fill(null);
+      this.equip = {
+        head: null,
+        body: null,
+      };
+      this.chest = new Array(G.HOUSE_LEVELS[0].chestSlots).fill(null);
+      this.selectedHotbar = 0;
+    }
+
+    reset() {
+      this.hotbar = new Array(this.hotbarSize).fill(null);
+      this.bag = new Array(this.bagSize).fill(null);
+      this.equip = { head: null, body: null };
+      this.chest = new Array(G.HOUSE_LEVELS[0].chestSlots).fill(null);
+      this.selectedHotbar = 0;
+
+      // Starting loadout: Handgun, Knife, Medkit, starting ammo
+      this.hotbar[0] = createItemInstance('handgun', 1);
+      this.hotbar[1] = createItemInstance('knife', 1);
+      this.hotbar[2] = createItemInstance('medkit', 2);
+      this.addItem('ammo_9mm', 48);
+      this.addItem('wood', 6);
+    }
+
+    expandChest(newSize) {
+      if (newSize <= this.chest.length) return;
+      while (this.chest.length < newSize) {
+        this.chest.push(null);
+      }
+    }
+
+    getContainer(name) {
+      if (name === 'hotbar') return this.hotbar;
+      if (name === 'bag') return this.bag;
+      if (name === 'chest') return this.chest;
+      return null;
+    }
+
+    getSlot(containerName, index) {
+      if (containerName === 'equip') return this.equip[index] || null;
+      const arr = this.getContainer(containerName);
+      if (!arr || index < 0 || index >= arr.length) return null;
+      return arr[index];
+    }
+
+    setSlot(containerName, index, item) {
+      if (containerName === 'equip') {
+        this.equip[index] = item;
+        return;
+      }
+      const arr = this.getContainer(containerName);
+      if (!arr || index < 0 || index >= arr.length) return;
+      arr[index] = item;
+    }
+
+    getSelectedItem() {
+      return this.hotbar[this.selectedHotbar] || null;
+    }
+
+    // Weapon stats with attachments applied
+    getWeaponStats(inst) {
+      if (!inst) return null;
+      const def = G.ITEMS[inst.id];
+      if (!def || def.weaponType !== 'gun') return null;
+      const att = inst.attachments || {};
+      let damage = def.damage;
+      let spread = def.spread;
+      let range = def.range;
+      let magSize = def.magSize;
+      let hasLight = false;
+
+      if (att.optic && G.ITEMS[att.optic]) {
+        spread *= G.ITEMS[att.optic].spreadMult || 1;
+        range += G.ITEMS[att.optic].rangeAdd || 0;
+      }
+      if (att.light && G.ITEMS[att.light]) {
+        hasLight = !!G.ITEMS[att.light].lightBonus;
+      }
+      if (att.mag && G.ITEMS[att.mag]) {
+        magSize = Math.round(magSize * (G.ITEMS[att.mag].magMult || 1));
+      }
+      if (att.muzzle && G.ITEMS[att.muzzle]) {
+        damage = Math.round(damage * (G.ITEMS[att.muzzle].damageMult || 1));
+      }
+
+      return {
+        damage,
+        spread,
+        range,
+        magSize,
+        fireRate: def.fireRate,
+        reloadTime: def.reloadTime,
+        pellets: def.pellets || 1,
+        pierce: def.pierce || 1,
+        auto: !!def.auto,
+        ammoType: def.ammoType,
+        hasLight,
+      };
+    }
+
+    // Add item into player inventory (hotbar + bag) respecting strict stacking rules
+    addItem(itemId, count, existingInstance) {
+      const def = G.ITEMS[itemId];
+      if (!def) return 0;
+
+      // Non-stackable items (weapons, tools, armor): 1 per slot, never stack!
+      if (!def.stackable) {
+        let added = 0;
+        const total = existingInstance ? 1 : (count || 1);
+        const preferred = (def.category === 'weapon' || def.category === 'tool')
+          ? [this.hotbar, this.bag]
+          : [this.bag, this.hotbar];
+
+        for (let n = 0; n < total; n++) {
+          let placed = false;
+          for (const arr of preferred) {
+            const idx = arr.findIndex((s) => s === null);
+            if (idx !== -1) {
+              arr[idx] = existingInstance && n === 0
+                ? existingInstance
+                : createItemInstance(itemId, 1);
+              added++;
+              placed = true;
+              break;
+            }
+          }
+          if (!placed) break;
+        }
+        return added;
+      }
+
+      // Stackable items: fill existing matching stacks first, then empty slots
+      let remaining = count || 1;
+      const maxStack = def.maxStack || 64;
+      const order = def.category === 'buildable' || def.category === 'consumable'
+        ? [this.hotbar, this.bag]
+        : [this.bag, this.hotbar];
+
+      // 1) Top up existing stacks across both hotbar and bag
+      for (const arr of [this.hotbar, this.bag]) {
+        for (let i = 0; i < arr.length && remaining > 0; i++) {
+          const slot = arr[i];
+          if (slot && slot.id === itemId && slot.count < maxStack) {
+            const space = maxStack - slot.count;
+            const add = Math.min(space, remaining);
+            slot.count += add;
+            remaining -= add;
+          }
+        }
+      }
+
+      // 2) Put remainder in empty slots
+      for (const arr of order) {
+        for (let i = 0; i < arr.length && remaining > 0; i++) {
+          if (arr[i] === null) {
+            const add = Math.min(maxStack, remaining);
+            arr[i] = createItemInstance(itemId, add);
+            remaining -= add;
+          }
+        }
+      }
+
+      return (count || 1) - remaining;
+    }
+
+    // Add item into a specific container (used for Shift-click transfer)
+    addToContainer(containerName, itemInst) {
+      if (!itemInst) return false;
+      const arr = this.getContainer(containerName);
+      if (!arr) return false;
+      const def = G.ITEMS[itemInst.id];
+      if (!def) return false;
+
+      if (!def.stackable) {
+        const emptyIdx = arr.findIndex((s) => s === null);
+        if (emptyIdx === -1) return false;
+        arr[emptyIdx] = itemInst;
+        return true;
+      }
+
+      const maxStack = def.maxStack || 64;
+      let remaining = itemInst.count;
+
+      for (let i = 0; i < arr.length && remaining > 0; i++) {
+        const s = arr[i];
+        if (s && s.id === itemInst.id && s.count < maxStack) {
+          const add = Math.min(maxStack - s.count, remaining);
+          s.count += add;
+          remaining -= add;
+        }
+      }
+      for (let i = 0; i < arr.length && remaining > 0; i++) {
+        if (arr[i] === null) {
+          const add = Math.min(maxStack, remaining);
+          arr[i] = createItemInstance(itemInst.id, add);
+          remaining -= add;
+        }
+      }
+
+      itemInst.count = remaining;
+      return remaining === 0;
+    }
+
+    // Move / swap / stack / attach between two slots
+    moveSlot(fromCont, fromIdx, toCont, toIdx) {
+      if (fromCont === toCont && fromIdx === toIdx) return false;
+      const src = this.getSlot(fromCont, fromIdx);
+      if (!src) return false;
+      const dst = this.getSlot(toCont, toIdx);
+      const srcDef = G.ITEMS[src.id];
+      const dstDef = dst ? G.ITEMS[dst.id] : null;
+
+      // Equip slot validation
+      if (toCont === 'equip') {
+        if (srcDef.category !== 'armor' || srcDef.equipSlot !== toIdx) return false;
+      }
+      if (fromCont === 'equip' && dst) {
+        if (dstDef.category !== 'armor' || dstDef.equipSlot !== fromIdx) return false;
+      }
+
+      // Dropping an attachment onto a gun -> attach it!
+      if (
+        srcDef.category === 'attachment' &&
+        dst &&
+        dstDef &&
+        dstDef.weaponType === 'gun'
+      ) {
+        return this.attachToWeapon(fromCont, fromIdx, toCont, toIdx);
+      }
+
+      // Empty destination -> move
+      if (!dst) {
+        this.setSlot(toCont, toIdx, src);
+        this.setSlot(fromCont, fromIdx, null);
+        return true;
+      }
+
+      // Same stackable item -> merge stacks (Weapons/Tools/Armor NEVER stack!)
+      if (src.id === dst.id && srcDef.stackable && dstDef.stackable) {
+        const maxStack = dstDef.maxStack || 64;
+        const space = maxStack - dst.count;
+        if (space > 0) {
+          const moveCount = Math.min(space, src.count);
+          dst.count += moveCount;
+          src.count -= moveCount;
+          if (src.count <= 0) {
+            this.setSlot(fromCont, fromIdx, null);
+          }
+          return true;
+        }
+      }
+
+      // Otherwise swap
+      this.setSlot(toCont, toIdx, src);
+      this.setSlot(fromCont, fromIdx, dst);
+      return true;
+    }
+
+    // Attach an attachment item from slot -> gun in target slot
+    attachToWeapon(attCont, attIdx, gunCont, gunIdx) {
+      const attItem = this.getSlot(attCont, attIdx);
+      const gunItem = this.getSlot(gunCont, gunIdx);
+      if (!attItem || !gunItem) return false;
+      const attDef = G.ITEMS[attItem.id];
+      const gunDef = G.ITEMS[gunItem.id];
+      if (!attDef || attDef.category !== 'attachment') return false;
+      if (!gunDef || gunDef.weaponType !== 'gun') return false;
+
+      if (!gunItem.attachments) {
+        gunItem.attachments = { optic: null, light: null, mag: null, muzzle: null };
+      }
+      const slotKey = attDef.attSlot;
+      const prevAtt = gunItem.attachments[slotKey];
+
+      // Consume 1 attachment
+      attItem.count -= 1;
+      if (attItem.count <= 0) {
+        this.setSlot(attCont, attIdx, null);
+      }
+
+      // Equip new attachment
+      gunItem.attachments[slotKey] = attItem.id;
+
+      // Return previous attachment to player inventory
+      if (prevAtt) {
+        this.addItem(prevAtt, 1);
+      }
+
+      // Cap ammo if mag changed
+      const stats = this.getWeaponStats(gunItem);
+      if (gunItem.ammo > stats.magSize) gunItem.ammo = stats.magSize;
+      return true;
+    }
+
+    detachFromWeapon(gunCont, gunIdx, slotKey) {
+      const gunItem = this.getSlot(gunCont, gunIdx);
+      if (!gunItem || !gunItem.attachments || !gunItem.attachments[slotKey]) return false;
+      const attId = gunItem.attachments[slotKey];
+      const added = this.addItem(attId, 1);
+      if (added <= 0) return false;
+      gunItem.attachments[slotKey] = null;
+      const stats = this.getWeaponStats(gunItem);
+      if (gunItem.ammo > stats.magSize) gunItem.ammo = stats.magSize;
+      return true;
+    }
+
+    // Count total of an item (optionally include chest when inside house)
+    countItem(itemId, includeChest) {
+      let total = 0;
+      const lists = includeChest
+        ? [this.hotbar, this.bag, this.chest]
+        : [this.hotbar, this.bag];
+      for (const arr of lists) {
+        for (const s of arr) {
+          if (s && s.id === itemId) total += s.count;
+        }
+      }
+      return total;
+    }
+
+    consumeItem(itemId, amount, includeChest) {
+      if (this.countItem(itemId, includeChest) < amount) return false;
+      let rem = amount;
+      const lists = includeChest
+        ? [this.bag, this.hotbar, this.chest]
+        : [this.bag, this.hotbar];
+      for (const arr of lists) {
+        for (let i = 0; i < arr.length && rem > 0; i++) {
+          const s = arr[i];
+          if (s && s.id === itemId) {
+            const take = Math.min(s.count, rem);
+            s.count -= take;
+            rem -= take;
+            if (s.count <= 0) arr[i] = null;
+          }
+        }
+      }
+      return true;
+    }
+
+    hasMaterials(costObj, includeChest) {
+      if (!costObj) return true;
+      for (const [id, qty] of Object.entries(costObj)) {
+        if (this.countItem(id, includeChest) < qty) return false;
+      }
+      return true;
+    }
+
+    consumeMaterials(costObj, includeChest) {
+      if (!this.hasMaterials(costObj, includeChest)) return false;
+      for (const [id, qty] of Object.entries(costObj)) {
+        this.consumeItem(id, qty, includeChest);
+      }
+      return true;
+    }
+
+    getTotalDefense() {
+      let def = 0;
+      if (this.equip.head && G.ITEMS[this.equip.head.id]) {
+        def += G.ITEMS[this.equip.head.id].defense || 0;
+      }
+      if (this.equip.body && G.ITEMS[this.equip.body.id]) {
+        def += G.ITEMS[this.equip.body.id].defense || 0;
+      }
+      return Math.min(0.65, def);
+    }
+
+    hasHelmetLight() {
+      return !!(
+        this.equip.head &&
+        G.ITEMS[this.equip.head.id] &&
+        G.ITEMS[this.equip.head.id].hasLight
+      );
+    }
+
+    hasWeaponLight() {
+      const sel = this.getSelectedItem();
+      if (!sel || !sel.attachments) return false;
+      return !!sel.attachments.light;
+    }
+  }
+
+  G.createItemInstance = createItemInstance;
+  G.InventorySystem = InventorySystem;
+})(window.Game);
