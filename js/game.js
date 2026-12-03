@@ -337,7 +337,7 @@ window.Game = window.Game || {};
       // Optional verification URL hooks (zero effect during normal play)
       if (typeof location !== 'undefined' && location.search.indexOf('infect=1') !== -1) {
         this.player.z = 7.2;
-        this.infectPlayer(30.0, 'normal');
+        this.infectPlayer(30.0, true);
       }
       if (typeof location !== 'undefined' && location.search.indexOf('infect_ally=1') !== -1) {
         this.net.clearAllPeers();
@@ -718,7 +718,10 @@ window.Game = window.Game || {};
       return Math.max(0.005, rawChance * (1 - resist));
     }
 
-    infectPlayer(durationSec) {
+    infectPlayer(durationSec, forceTest) {
+      // Strictly disabled in Solo mode (or when alone without co-op allies)!
+      const isOnlineCoop = this.net && this.net.isOnline() && this.getPlayerCount() >= 2;
+      if (!forceTest && !isOnlineCoop) return;
       if (this.player.infected || this.player.deadRespawnTimer > 0) return;
       this.player.infected = true;
       this.player.infectedTimer = durationSec || 30.0;
@@ -2279,7 +2282,13 @@ window.Game = window.Game || {};
           this.respawnPlayerAtHouse();
         }
       } else if (this.player.infected) {
-        this.updateInfectedPlayerAI(dt);
+        // Safety: if co-op allies disconnected and player is now solo (and not ?infect=1), clear infection immediately
+        const allowSoloTest = typeof location !== 'undefined' && location.search.indexOf('infect=1') !== -1;
+        if (!allowSoloTest && (!this.net || !this.net.isOnline() || this.getPlayerCount() < 2)) {
+          this.curePlayerInfection('natural');
+        } else {
+          this.updateInfectedPlayerAI(dt);
+        }
       } else if (!this.modalOpen) {
         let mx = 0;
         let mz = 0;
