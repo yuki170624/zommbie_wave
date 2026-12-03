@@ -1,5 +1,6 @@
 // ============================================================
-// VOXEL BARRACK DEFENSE - 3D World, Lighting, House, Resources & VFX
+// VOXEL BARRACK DEFENSE - 3D World, PBR Lighting, Dynamic Shadows,
+// Procedural Environment Reflections, House See-Through & PostFX
 // ============================================================
 window.Game = window.Game || {};
 
@@ -13,10 +14,10 @@ window.Game = window.Game || {};
       this.halfWorld = this.worldSize / 2 - 3;
 
       this.scene = new THREE.Scene();
-      this.scene.background = new THREE.Color(0x0b100c);
-      this.scene.fog = new THREE.Fog(0x0b100c, 34, 72);
+      this.scene.background = new THREE.Color(0x131d17);
+      this.scene.fog = new THREE.Fog(0x131d17, 36, 78);
 
-      // High-angle top-down 3D camera matching the video (~58 deg downward angle)
+      // High-angle top-down 3D camera (~58 deg downward angle)
       this.camera = new THREE.PerspectiveCamera(
         42,
         window.innerWidth / window.innerHeight,
@@ -36,15 +37,22 @@ window.Game = window.Game || {};
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.1;
 
-      // Lighting (Day / Night cycle)
-      this.ambientLight = new THREE.AmbientLight(0xdbe8d8, 0.58);
+      // Procedural Studio + Outdoor Environment Map for crisp metallic reflections & rich ambient depth
+      this.envRT = null;
+      this.setupEnvironmentMap();
+
+      // --- Enhanced Multi-Light Setup (Strong Ambient + Dynamic Shadows + Rim Fill) ---
+      this.ambientLight = new THREE.AmbientLight(0xe4f0e0, 0.78);
       this.scene.add(this.ambientLight);
 
-      this.hemiLight = new THREE.HemisphereLight(0xcfe0ff, 0x263322, 0.32);
+      this.hemiLight = new THREE.HemisphereLight(0xd4ecff, 0x3a472d, 0.72);
       this.scene.add(this.hemiLight);
 
-      this.sunLight = new THREE.DirectionalLight(0xfff4d6, 0.95);
+      // Primary dynamic sun/moon light casting crisp moving shadows
+      this.sunLight = new THREE.DirectionalLight(0xfff1d0, 1.38);
       this.sunLight.position.set(20, 34, 14);
       this.sunLight.castShadow = true;
       this.sunLight.shadow.mapSize.width = 2048;
@@ -55,20 +63,41 @@ window.Game = window.Game || {};
       this.sunLight.shadow.camera.top = d;
       this.sunLight.shadow.camera.bottom = -d;
       this.sunLight.shadow.camera.near = 2;
-      this.sunLight.shadow.camera.far = 90;
-      this.sunLight.shadow.bias = -0.001;
+      this.sunLight.shadow.camera.far = 96;
+      this.sunLight.shadow.bias = -0.0005;
+      this.sunLight.shadow.normalBias = 0.035;
       this.scene.add(this.sunLight);
       this.scene.add(this.sunLight.target);
 
-      // Player tactical / helmet lights (for dramatic night visibility like the video!)
-      this.playerGlowLight = new THREE.PointLight(0xfff1ba, 0, 12);
+      // Cool opposing rim/fill light to sculpt voxel edges and emphasize 3D depth
+      this.fillLight = new THREE.DirectionalLight(0x9bc4ff, 0.44);
+      this.fillLight.position.set(-20, 16, -16);
+      this.scene.add(this.fillLight);
+      this.scene.add(this.fillLight.target);
+
+      // Player personal warm glow + Dynamic shadow-casting Tactical SpotLight!
+      this.playerGlowLight = new THREE.PointLight(0xfff1ba, 0.35, 13, 1.5);
       this.scene.add(this.playerGlowLight);
 
-      this.playerSpotLight = new THREE.SpotLight(0xfff6cf, 0, 26, Math.PI / 4.2, 0.45, 1.1);
+      this.playerSpotLight = new THREE.SpotLight(0xfff5cc, 0.9, 28, Math.PI / 4.2, 0.45, 1.2);
+      this.playerSpotLight.castShadow = true;
+      this.playerSpotLight.shadow.mapSize.width = 1024;
+      this.playerSpotLight.shadow.mapSize.height = 1024;
+      this.playerSpotLight.shadow.camera.near = 0.8;
+      this.playerSpotLight.shadow.camera.far = 32;
+      this.playerSpotLight.shadow.bias = -0.0006;
+      this.playerSpotLight.shadow.normalBias = 0.03;
       this.playerSpotTarget = new THREE.Object3D();
       this.scene.add(this.playerSpotLight);
       this.scene.add(this.playerSpotTarget);
       this.playerSpotLight.target = this.playerSpotTarget;
+
+      // Dynamic Muzzle / Explosion transient flash light (illuminates surroundings & reflects on metal!)
+      this.flashLight = new THREE.PointLight(0xffb84d, 0, 16, 1.6);
+      this.scene.add(this.flashLight);
+      this.flashTimer = 0;
+      this.flashMaxTimer = 0.1;
+      this.flashBaseIntensity = 0;
 
       // Ground
       this.ground = G.Voxels.createGroundMesh(this.worldSize);
@@ -83,62 +112,247 @@ window.Game = window.Game || {};
       this.houseGroup = null;
       this.houseLevelIndex = 0;
       this.houseBounds = { hw: 3.2, hd: 2.7, doorW: 2.0 };
-      this.resources = []; // { id, type:'tree'|'rock', hasOre, x, z, radius, hp, maxHp, mesh, shake }
-      this.props = []; // decorative obstacles
-      this.structures = []; // placed walls, traps, turrets
+      this.houseInside = false;
+      this.houseBehind = false;
+      this.houseFade = 0;
+      this.occludeRaycaster = new THREE.Raycaster();
+
+      this.resources = [];
+      this.props = [];
+      this.structures = [];
       this.particles = [];
       this.tracers = [];
+      this.casings = [];
+      this.shockwaves = [];
+      this.decals = [];
+      this.cameraShake = 0;
 
       // Placement ghost preview
       this.ghostGroup = new THREE.Group();
       this.ghostMesh = null;
       this.ghostType = null;
-      this.ghostMatValid = new THREE.MeshBasicMaterial({
+      this.ghostMatValid = new THREE.MeshStandardMaterial({
         color: 0x4de67b,
+        emissive: 0x2ec960,
+        emissiveIntensity: 0.7,
         transparent: true,
         opacity: 0.48,
+        roughness: 0.3,
       });
-      this.ghostMatInvalid = new THREE.MeshBasicMaterial({
+      this.ghostMatInvalid = new THREE.MeshStandardMaterial({
         color: 0xe64d45,
+        emissive: 0xc93028,
+        emissiveIntensity: 0.7,
         transparent: true,
         opacity: 0.48,
+        roughness: 0.3,
       });
       this.ghostGroup.visible = false;
       this.scene.add(this.ghostGroup);
 
-      // Subtle night factor (0 = full day, 1 = full night)
+      // Day/Night & Dynamic light animation clock
       this.nightFactor = 0;
       this.targetNight = 0;
+      this.lightTime = 0;
+      this.focusTarget = new THREE.Vector3(0, 0.8, 0);
+      this._invViewProj = new THREE.Matrix4();
+      this.nightVision = {
+        active: false,
+        playerX: 0,
+        playerZ: 5.5,
+        dirX: 0,
+        dirZ: 1,
+        range: 16.5,
+        cosHalf: Math.cos((42 * Math.PI) / 180),
+        nearRadius: 3.8,
+      };
+
+      // Custom Offline Post-Processing (HDR Bloom + Depth of Field + ACES Filmic)
+      this.postfx = G.PostProcessor ? new G.PostProcessor(this.renderer) : null;
 
       window.addEventListener('resize', () => this.onResize());
+    }
+
+    setupEnvironmentMap() {
+      if (!THREE.PMREMGenerator) return;
+      try {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        pmrem.compileEquirectangularShader();
+
+        const envScene = new THREE.Scene();
+        envScene.background = new THREE.Color(0x18222c);
+
+        // Sky dome panels & high-contrast studio light strips for vivid metallic reflections without washing out matte surfaces
+        const addPanel = (w, h, d, color, intensity, x, y, z) => {
+          const mat = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(color).multiplyScalar(intensity),
+          });
+          const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+          mesh.position.set(x, y, z);
+          envScene.add(mesh);
+        };
+
+        // Upper warm sun specular highlight (makes metal glint crisply)
+        addPanel(10, 2, 10, 0xfff0cc, 2.1, 16, 22, 12);
+        // Cool sky bounce strip opposite sun
+        addPanel(16, 5, 4, 0x6ea6e8, 1.15, -14, 14, -18);
+        // Side silver rim light for metallic edges
+        addPanel(3, 8, 14, 0xcce4ff, 0.95, 22, 8, -4);
+        addPanel(3, 6, 14, 0xffcca0, 0.75, -22, 6, 10);
+        // Subtle horizon gradient
+        addPanel(40, 2.5, 2, 0x5c7282, 0.55, 0, 2, -22);
+        addPanel(40, 2.5, 2, 0x615648, 0.45, 0, 2, 22);
+        // Dark earthy ground bounce
+        addPanel(48, 2, 48, 0x182115, 0.45, 0, -10, 0);
+
+        this.envRT = pmrem.fromScene(envScene, 0.035);
+        this.scene.environment = this.envRT.texture;
+        pmrem.dispose();
+      } catch (e) {
+        // Safe fallback if PMREM fails on exotic GPU
+      }
     }
 
     onResize() {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      if (this.postfx) {
+        const dpr = this.renderer.getPixelRatio();
+        this.postfx.setSize(
+          Math.floor(window.innerWidth * dpr),
+          Math.floor(window.innerHeight * dpr)
+        );
+      }
     }
 
     buildGrassTufts() {
-      const geo = new THREE.BoxGeometry(0.28, 0.16, 0.28);
-      const mat = new THREE.MeshLambertMaterial({ color: 0x355c2b });
+      // Rich 3D Voxel Diorama Ground Details using InstancedMesh (high detail, minimal draw calls!)
       let seed = 4242;
       const rand = () => {
         seed = (seed * 16807) % 2147483647;
         return (seed - 1) / 2147483646;
       };
-      for (let i = 0; i < 240; i++) {
+
+      const dummy = new THREE.Object3D();
+      const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+
+      // 1) Stepped 3D Voxel Grass Turf Patches (actual 3D depth & crisp voxel shadows across meadows)
+      const turfCount = 340;
+      const turfMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.88,
+        metalness: 0.02,
+        envMapIntensity: 0.3,
+      });
+      const turfInst = new THREE.InstancedMesh(boxGeo, turfMat, turfCount);
+      turfInst.castShadow = true;
+      turfInst.receiveShadow = true;
+      const turfCols = [
+        new THREE.Color(0x284a24),
+        new THREE.Color(0x325c2b),
+        new THREE.Color(0x3c6b31),
+        new THREE.Color(0x4b6e34),
+      ];
+      let ti = 0;
+      for (let i = 0; i < 650 && ti < turfCount; i++) {
         const x = (rand() - 0.5) * (this.worldSize - 10);
         const z = (rand() - 0.5) * (this.worldSize - 10);
-        if (Math.hypot(x, z) < 12 || Math.abs(x) < 3.2 || Math.abs(z) < 3.2) continue;
-        const m = new THREE.Mesh(geo, mat);
-        m.position.set(x, 0.08, z);
-        this.tuftGroup.add(m);
+        if (Math.hypot(x, z) < 11.2 || Math.abs(x) < 3.4 || Math.abs(z) < 3.4) continue;
+        const sx = 0.28 + rand() * 0.44;
+        const sy = 0.08 + rand() * 0.16;
+        const sz = 0.28 + rand() * 0.44;
+        dummy.position.set(x, sy * 0.5, z);
+        dummy.rotation.set(0, Math.floor(rand() * 4) * (Math.PI / 2), 0);
+        dummy.scale.set(sx, sy, sz);
+        dummy.updateMatrix();
+        turfInst.setMatrixAt(ti, dummy.matrix);
+        turfInst.setColorAt(ti, turfCols[Math.floor(rand() * turfCols.length)]);
+        ti++;
       }
+      turfInst.count = ti;
+      turfInst.instanceMatrix.needsUpdate = true;
+      if (turfInst.instanceColor) turfInst.instanceColor.needsUpdate = true;
+      this.tuftGroup.add(turfInst);
+
+      // 2) Crisp 3D Voxel Tall Grass Blades & Occasional Wildflowers
+      const bladeCount = 380;
+      const bladeMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.86,
+        metalness: 0.02,
+        envMapIntensity: 0.3,
+      });
+      const bladeInst = new THREE.InstancedMesh(boxGeo, bladeMat, bladeCount);
+      bladeInst.castShadow = true;
+      bladeInst.receiveShadow = true;
+      const bladeCols = [
+        new THREE.Color(0x2d5927),
+        new THREE.Color(0x3f7333),
+        new THREE.Color(0x56823a),
+        new THREE.Color(0x73853f),
+      ];
+      let bi = 0;
+      for (let i = 0; i < 650 && bi < bladeCount; i++) {
+        const x = (rand() - 0.5) * (this.worldSize - 10);
+        const z = (rand() - 0.5) * (this.worldSize - 10);
+        if (Math.hypot(x, z) < 11.6 || Math.abs(x) < 3.6 || Math.abs(z) < 3.6) continue;
+        const h = 0.18 + rand() * 0.26;
+        const w = 0.10 + rand() * 0.08;
+        dummy.position.set(x, h * 0.5, z);
+        dummy.rotation.set((rand() - 0.5) * 0.2, rand() * Math.PI, (rand() - 0.5) * 0.2);
+        dummy.scale.set(w, h, w);
+        dummy.updateMatrix();
+        bladeInst.setMatrixAt(bi, dummy.matrix);
+        bladeInst.setColorAt(bi, bladeCols[Math.floor(rand() * bladeCols.length)]);
+        bi++;
+      }
+      bladeInst.count = bi;
+      bladeInst.instanceMatrix.needsUpdate = true;
+      if (bladeInst.instanceColor) bladeInst.instanceColor.needsUpdate = true;
+      this.tuftGroup.add(bladeInst);
+
+      // 3) Natural Earth-Toned Pebbles & Soil Clods along Yard & Roads (blends smoothly with PBR soil)
+      const stoneCount = 130;
+      const stoneMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.88,
+        metalness: 0.04,
+        envMapIntensity: 0.3,
+      });
+      const stoneInst = new THREE.InstancedMesh(boxGeo, stoneMat, stoneCount);
+      stoneInst.castShadow = true;
+      stoneInst.receiveShadow = true;
+      const stoneCols = [
+        new THREE.Color(0x5e5346),
+        new THREE.Color(0x6e6254),
+        new THREE.Color(0x544a3d),
+        new THREE.Color(0x746c64),
+      ];
+      let si = 0;
+      for (let i = 0; i < 600 && si < stoneCount; i++) {
+        const x = (rand() - 0.5) * (this.worldSize - 14);
+        const z = (rand() - 0.5) * (this.worldSize - 14);
+        const onDirtZone = Math.hypot(x, z) < 12.2 || Math.abs(x) < 3.6 || Math.abs(z) < 3.6;
+        if (!onDirtZone || Math.hypot(x, z) < 5.5) continue;
+        const sx = 0.12 + rand() * 0.20;
+        const sy = 0.04 + rand() * 0.06;
+        const sz = 0.12 + rand() * 0.18;
+        dummy.position.set(x, sy * 0.45, z);
+        dummy.rotation.set((rand() - 0.5) * 0.2, rand() * Math.PI, (rand() - 0.5) * 0.2);
+        dummy.scale.set(sx, sy, sz);
+        dummy.updateMatrix();
+        stoneInst.setMatrixAt(si, dummy.matrix);
+        stoneInst.setColorAt(si, stoneCols[Math.floor(rand() * stoneCols.length)]);
+        si++;
+      }
+      stoneInst.count = si;
+      stoneInst.instanceMatrix.needsUpdate = true;
+      if (stoneInst.instanceColor) stoneInst.instanceColor.needsUpdate = true;
+      this.tuftGroup.add(stoneInst);
     }
 
     resetWorld() {
-      // Clear dynamic arrays
       this.resources.forEach((r) => this.scene.remove(r.mesh));
       this.resources = [];
       this.props.forEach((p) => this.scene.remove(p.mesh));
@@ -147,8 +361,21 @@ window.Game = window.Game || {};
       this.structures = [];
       this.particles.forEach((p) => this.scene.remove(p.mesh));
       this.particles = [];
-      this.tracers.forEach((t) => this.scene.remove(t.line));
+      this.tracers.forEach((t) => this.scene.remove(t.mesh));
       this.tracers = [];
+      this.casings.forEach((c) => this.scene.remove(c.mesh));
+      this.casings = [];
+      this.shockwaves.forEach((sw) => this.scene.remove(sw.mesh));
+      this.shockwaves = [];
+      this.decals.forEach((dc) => this.scene.remove(dc.mesh));
+      this.decals = [];
+      this.cameraShake = 0;
+
+      this.houseInside = false;
+      this.houseBehind = false;
+      this.houseFade = 0;
+      this.flashTimer = 0;
+      this.flashLight.intensity = 0;
 
       this.buildHouse(0);
       this.spawnProps();
@@ -172,7 +399,6 @@ window.Game = window.Game || {};
         doorW: 2.0,
       };
 
-      // Clear any resources or props that might overlap the newly expanded house
       const clearRadius = Math.max(def.width, def.depth) / 2 + 2.6;
       this.resources = this.resources.filter((r) => {
         if (Math.hypot(r.x, r.z) < clearRadius) {
@@ -181,19 +407,112 @@ window.Game = window.Game || {};
         }
         return true;
       });
+      // Remove any old walls overlapping the newly expanded house footprint
+      for (let i = this.structures.length - 1; i >= 0; i--) {
+        const s = this.structures[i];
+        if (
+          Math.abs(s.x) < this.houseBounds.hw + 1.2 &&
+          Math.abs(s.z) < this.houseBounds.hd + 1.2
+        ) {
+          this.removeStructure(s);
+        }
+      }
     }
 
     setHouseRoofHidden(hidden) {
+      this.houseInside = !!hidden;
       if (!this.houseGroup) return;
-      this.houseGroup.userData.roofGroup.visible = !hidden;
+      this.houseGroup.userData.roofGroup.visible = !this.houseInside;
+    }
+
+    isPlayerBehindHouse(playerPos) {
+      if (!this.houseGroup || this.houseInside) return false;
+      const b = this.houseBounds;
+      // 1) Generous north/behind-house zone (camera looks from +Z toward -Z, scales with castle size!)
+      const inNorthZone =
+        playerPos.z < -b.hd + 0.65 &&
+        playerPos.z > -b.hd - 11.5 &&
+        Math.abs(playerPos.x) < b.hw + 4.5;
+      if (inNorthZone) return true;
+
+      // 2) Exact line-of-sight occlusion ray from camera to player torso
+      const occ = this.houseGroup.userData.occluderMeshes;
+      if (occ && occ.length > 0) {
+        const targetPt = new THREE.Vector3(playerPos.x, 1.0, playerPos.z);
+        const dir = targetPt.clone().sub(this.camera.position);
+        const dist = dir.length();
+        if (dist > 0.1) {
+          dir.divideScalar(dist);
+          this.occludeRaycaster.set(this.camera.position, dir);
+          this.occludeRaycaster.far = dist - 0.35;
+          const hits = this.occludeRaycaster.intersectObjects(occ, false);
+          if (hits.length > 0) return true;
+        }
+      }
+      return false;
+    }
+
+    updateHouseTransparency(dt, playerPos) {
+      if (!this.houseGroup) return;
+      const ud = this.houseGroup.userData;
+      this.houseBehind = this.isPlayerBehindHouse(playerPos);
+
+      const targetFade = this.houseBehind ? 1.0 : 0.0;
+      this.houseFade += (targetFade - this.houseFade) * Math.min(1, dt * 11);
+      if (Math.abs(this.houseFade - targetFade) < 0.005) {
+        this.houseFade = targetFade;
+      }
+
+      const fade = this.houseFade;
+      const roofAlpha = 1.0 - fade * 0.89; // Fades to 0.11 so zombies & player behind house are crystal clear!
+      const shellAlpha = 1.0 - fade * 0.76; // Fades to 0.24 while keeping silhouette readable!
+
+      // Roof visibility: hidden when inside, visible (and faded if behind) when outside
+      ud.roofGroup.visible = !this.houseInside;
+
+      const applyMatFade = (mats, alpha) => {
+        if (!mats) return;
+        const isTrans = alpha < 0.99;
+        for (let i = 0; i < mats.length; i++) {
+          const m = mats[i];
+          if (m.transparent !== isTrans) {
+            m.transparent = isTrans;
+            m.depthWrite = !isTrans;
+            m.needsUpdate = true;
+          }
+          m.opacity = alpha;
+        }
+      };
+
+      applyMatFade(ud.roofMaterials, roofAlpha);
+      applyMatFade(ud.shellMaterials, shellAlpha);
+
+      // Pulse interior station floor markers when player is inside house
+      if (ud.chestMarkerMat && ud.benchMarkerMat) {
+        if (this.houseInside) {
+          const dc = Math.hypot(playerPos.x - ud.chestPos.x, playerPos.z - ud.chestPos.z);
+          const db = Math.hypot(playerPos.x - ud.benchPos.x, playerPos.z - ud.benchPos.z);
+          const pulse = 0.5 + 0.5 * Math.sin(this.lightTime * 4.5);
+          const nearChest = dc < 3.0 && dc <= db;
+          const nearBench = db < 3.0 && db < dc;
+
+          ud.chestMarkerMat.opacity = nearChest ? 0.55 + pulse * 0.28 : 0.24;
+          ud.chestMarkerMat.emissiveIntensity = nearChest ? 1.35 + pulse * 0.65 : 0.55;
+
+          ud.benchMarkerMat.opacity = nearBench ? 0.58 + pulse * 0.28 : 0.28;
+          ud.benchMarkerMat.emissiveIntensity = nearBench ? 1.55 + pulse * 0.75 : 0.7;
+        } else {
+          ud.chestMarkerMat.opacity = 0.12;
+          ud.chestMarkerMat.emissiveIntensity = 0.2;
+          ud.benchMarkerMat.opacity = 0.12;
+          ud.benchMarkerMat.emissiveIntensity = 0.2;
+        }
+      }
     }
 
     isPointInsideHouse(x, z) {
       const b = this.houseBounds;
-      return (
-        Math.abs(x) < b.hw - 0.35 &&
-        Math.abs(z) < b.hd - 0.35
-      );
+      return Math.abs(x) < b.hw - 0.35 && Math.abs(z) < b.hd - 0.35;
     }
 
     getChestWorldPos() {
@@ -207,7 +526,6 @@ window.Game = window.Game || {};
     }
 
     spawnProps() {
-      // Military diorama props positioned around outer yard and lanes like in the video
       const placements = [
         { kind: 'truck', x: -15, z: 7, rot: 0.1, r: 2.1 },
         { kind: 'truck', x: 16, z: -13, rot: 1.55, r: 2.1 },
@@ -246,9 +564,8 @@ window.Game = window.Game || {};
           const dist = 12.5 + Math.random() * (this.halfWorld - 15);
           const x = Math.cos(angle) * dist;
           const z = Math.sin(angle) * dist;
-          // Keep main cross dirt lanes relatively clear
           if (Math.abs(x) < 3.4 || Math.abs(z) < 3.4) continue;
-          // Avoid overlap with existing resources/props/structures
+
           let blocked = false;
           for (const r of this.resources) {
             if (Math.hypot(r.x - x, r.z - z) < 3.3) {
@@ -348,7 +665,6 @@ window.Game = window.Game || {};
     }
 
     canPlaceStructure(x, z) {
-      // Cannot place inside or immediately blocking the house interior/door
       const b = this.houseBounds;
       if (Math.abs(x) < b.hw + 1.4 && Math.abs(z) < b.hd + 1.4) return false;
       if (Math.abs(x) > this.halfWorld - 2 || Math.abs(z) > this.halfWorld - 2) return false;
@@ -364,19 +680,25 @@ window.Game = window.Game || {};
       return true;
     }
 
-    placeStructure(itemId, x, z, rotY) {
+    placeStructure(itemId, x, z, rotY, wallLevel) {
       const def = G.ITEMS[itemId];
       if (!def || !def.buildType) return null;
-      const mesh = G.Voxels.createStructureMesh(def.buildType);
+      const wallDef =
+        wallLevel && G.WALL_LEVELS && G.WALL_LEVELS[wallLevel - 1]
+          ? G.WALL_LEVELS[wallLevel - 1]
+          : null;
+      const mesh = G.Voxels.createStructureMesh(def.buildType, wallDef);
       mesh.position.set(x, 0, z);
       mesh.rotation.y = rotY;
       this.scene.add(mesh);
 
       const isWall = def.buildType === 'wood_wall' || def.buildType === 'stone_wall';
+      const maxHp = wallDef ? wallDef.maxHp : def.maxHp;
       const struct = {
         id: Math.random().toString(36).slice(2),
         itemId,
         type: def.buildType,
+        wallLevel: wallDef ? wallDef.level : 0,
         isWall,
         isTrap:
           def.buildType === 'spike_trap' ||
@@ -387,8 +709,8 @@ window.Game = window.Game || {};
         z,
         rotY,
         radius: isWall ? 1.05 : def.buildType === 'turret' ? 0.85 : 0.9,
-        hp: def.maxHp,
-        maxHp: def.maxHp,
+        hp: maxHp,
+        maxHp: maxHp,
         cooldown: 0,
         mesh,
       };
@@ -404,19 +726,94 @@ window.Game = window.Game || {};
       this.scene.remove(struct.mesh);
     }
 
-    // --- Collision Resolution for Player & Zombies against House Walls, Resources, Props, Structures ---
+    // --- Auto-build Perimeter Walls / Castle Ramparts (Lv.1 -> Lv.100) all around the House ---
+    buildPerimeterWalls(itemId, wallLevel) {
+      const effLv = Math.max(1, Math.min(G.MAX_UPGRADE_LEVEL || 100, wallLevel || (itemId === 'stone_wall' ? 20 : 1)));
+      const useItemId = itemId || (effLv >= 20 ? 'stone_wall' : 'wood_wall');
+      const def = G.ITEMS[useItemId];
+      if (!def || !def.buildType) return 0;
+
+      // Remove existing auto-placed perimeter walls so upgrading or repairing is always seamless
+      for (let i = this.structures.length - 1; i >= 0; i--) {
+        if (this.structures[i].isPerimeter) {
+          this.removeStructure(this.structures[i]);
+        }
+      }
+
+      const b = this.houseBounds;
+      const ringX = b.hw + 2.95;
+      const ringZ = b.hd + 2.95;
+      const segLen = 2.15;
+
+      const slots = [];
+
+      const countX = Math.max(4, Math.round((ringX * 2) / segLen));
+      for (let i = 0; i <= countX; i++) {
+        const t = i / countX;
+        const x = -ringX + t * (ringX * 2);
+        // North side (full closed line)
+        slots.push({ x, z: -ringZ, rotY: 0 });
+        // South side (leave central entrance gap |x| < 1.65 so player can walk in/out freely!)
+        if (Math.abs(x) >= 1.65) {
+          slots.push({ x, z: ringZ, rotY: 0 });
+        }
+      }
+
+      const sideSpanZ = Math.max(2.0, ringZ * 2 - 2.1);
+      const countZ = Math.max(3, Math.round(sideSpanZ / segLen));
+      for (let i = 0; i <= countZ; i++) {
+        const t = countZ === 0 ? 0.5 : i / countZ;
+        const z = -(ringZ - 1.05) + t * sideSpanZ;
+        slots.push({ x: -ringX, z, rotY: Math.PI / 2 });
+        slots.push({ x: ringX, z, rotY: Math.PI / 2 });
+      }
+
+      const wallDef = G.WALL_LEVELS[effLv - 1];
+      let placedCount = 0;
+      for (const sl of slots) {
+        for (let ri = this.resources.length - 1; ri >= 0; ri--) {
+          const r = this.resources[ri];
+          if (Math.hypot(r.x - sl.x, r.z - sl.z) < r.radius + 1.0) {
+            this.scene.remove(r.mesh);
+            this.resources.splice(ri, 1);
+          }
+        }
+        for (let si = this.structures.length - 1; si >= 0; si--) {
+          const st = this.structures[si];
+          if (st.isWall && Math.hypot(st.x - sl.x, st.z - sl.z) < 1.35) {
+            this.removeStructure(st);
+          }
+        }
+
+        const st = this.placeStructure(useItemId, sl.x, sl.z, sl.rotY, effLv);
+        if (st) {
+          st.isPerimeter = true;
+          placedCount++;
+          this.spawnParticles(
+            sl.x,
+            0.75,
+            sl.z,
+            wallDef ? wallDef.accentColor : 0xc99b63,
+            3,
+            2.4,
+            0.16
+          );
+        }
+      }
+
+      return placedCount;
+    }
+
+    // --- Collision Resolution ---
     resolveEntityCollision(entity, radius, isPlayer) {
-      // World boundary
       entity.x = Math.max(-this.halfWorld, Math.min(this.halfWorld, entity.x));
       entity.z = Math.max(-this.halfWorld, Math.min(this.halfWorld, entity.z));
 
-      // House walls collision
       const b = this.houseBounds;
       const wallT = 0.52;
       const doorHalf = b.doorW / 2 - 0.15;
 
       if (!isPlayer) {
-        // Zombies cannot enter the house; they collide with the full outer perimeter of the house
         const ex = b.hw + radius;
         const ez = b.hd + radius;
         if (Math.abs(entity.x) < ex && Math.abs(entity.z) < ez) {
@@ -429,7 +826,6 @@ window.Game = window.Game || {};
           }
         }
       } else {
-        // Player can walk through the South door (z ≈ +hd, |x| < doorHalf) into the house!
         const resolveAABB = (cx, cz, hx, hz) => {
           const dx = entity.x - cx;
           const dz = entity.z - cz;
@@ -443,26 +839,20 @@ window.Game = window.Game || {};
             }
           }
         };
-        // North wall
         resolveAABB(0, -b.hd + wallT / 2, b.hw, wallT / 2);
-        // West wall
         resolveAABB(-b.hw + wallT / 2, 0, wallT / 2, b.hd);
-        // East wall
         resolveAABB(b.hw - wallT / 2, 0, wallT / 2, b.hd);
-        // South-Left & South-Right walls (leaving doorway open!)
         const sideW = (b.hw * 2 - doorHalf * 2) / 2;
         if (sideW > 0.1) {
           resolveAABB(-(b.hw - sideW / 2), b.hd - wallT / 2, sideW / 2, wallT / 2);
           resolveAABB(b.hw - sideW / 2, b.hd - wallT / 2, sideW / 2, wallT / 2);
         }
-        // Interior furniture (chest & workbench)
         const cp = this.getChestWorldPos();
         resolveAABB(cp.x, cp.z, 0.85, 0.55);
         const bp = this.getBenchWorldPos();
         resolveAABB(bp.x, bp.z, 0.9, 0.58);
       }
 
-      // Resources (trees & rocks)
       for (const r of this.resources) {
         const dx = entity.x - r.x;
         const dz = entity.z - r.z;
@@ -475,7 +865,6 @@ window.Game = window.Game || {};
         }
       }
 
-      // Props
       for (const p of this.props) {
         const dx = entity.x - p.x;
         const dz = entity.z - p.z;
@@ -488,7 +877,6 @@ window.Game = window.Game || {};
         }
       }
 
-      // Solid player structures (walls & turrets)
       for (const s of this.structures) {
         if (!s.isWall && !s.isTurret) continue;
         const dx = entity.x - s.x;
@@ -503,26 +891,433 @@ window.Game = window.Game || {};
       }
     }
 
-    // --- VFX: Bullet Tracer & Voxel Particles ---
-    spawnTracer(fromX, fromY, fromZ, toX, toY, toZ, color) {
-      const pts = [
-        new THREE.Vector3(fromX, fromY, fromZ),
-        new THREE.Vector3(toX, toY, toZ),
+    // --- 2D Raycast against Solid Obstacles (Perimeter/Manual Walls, House Walls, Trucks) ---
+    // Ensures bullets, rockets & flames stop on walls/house and can damage them accurately!
+    raycastObstacle(ox, oz, dx, dz, maxDist) {
+      let best = null;
+      let bestT = maxDist;
+
+      // Helper: 2D ray vs axis-aligned box [cx-hx, cx+hx] x [cz-hz, cz+hz]
+      const intersectAABB = (rx, rz, rdx, rdz, cx, cz, hx, hz) => {
+        let tmin = 0.001;
+        let tmax = bestT;
+
+        if (Math.abs(rdx) < 1e-6) {
+          if (rx < cx - hx || rx > cx + hx) return -1;
+        } else {
+          let t1 = (cx - hx - rx) / rdx;
+          let t2 = (cx + hx - rx) / rdx;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+          }
+          tmin = Math.max(tmin, t1);
+          tmax = Math.min(tmax, t2);
+          if (tmin > tmax) return -1;
+        }
+
+        if (Math.abs(rdz) < 1e-6) {
+          if (rz < cz - hz || rz > cz + hz) return -1;
+        } else {
+          let t1 = (cz - hz - rz) / rdz;
+          let t2 = (cz + hz - rz) / rdz;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+          }
+          tmin = Math.max(tmin, t1);
+          tmax = Math.min(tmax, t2);
+          if (tmin > tmax) return -1;
+        }
+        return tmin > 0.001 && tmin <= bestT ? tmin : -1;
+      };
+
+      // 1) House 4 exterior walls (South doorway stays open so player can shoot through doorway!)
+      const b = this.houseBounds;
+      const wallT = 0.5;
+      const doorHalf = b.doorW / 2;
+      const sideW = Math.max(0.1, (b.hw * 2 - doorHalf * 2) / 2);
+      const houseBoxes = [
+        [0, -b.hd + wallT / 2, b.hw, wallT / 2], // North
+        [-b.hw + wallT / 2, 0, wallT / 2, b.hd], // West
+        [b.hw - wallT / 2, 0, wallT / 2, b.hd],  // East
+        [-(b.hw - sideW / 2), b.hd - wallT / 2, sideW / 2, wallT / 2], // South-Left
+        [b.hw - sideW / 2, b.hd - wallT / 2, sideW / 2, wallT / 2],    // South-Right
       ];
-      const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      const mat = new THREE.LineBasicMaterial({
-        color: color || 0xfff8d6,
+      for (const [cx, cz, hx, hz] of houseBoxes) {
+        const t = intersectAABB(ox, oz, dx, dz, cx, cz, hx, hz);
+        if (t > 0 && t < bestT) {
+          bestT = t;
+          best = { kind: 'house', dist: t, x: ox + dx * t, z: oz + dz * t };
+        }
+      }
+
+      // 2) Placed Walls (Oriented Bounding Box in wall local space!)
+      for (const s of this.structures) {
+        if (!s.isWall) continue;
+        const c = Math.cos(-s.rotY);
+        const sn = Math.sin(-s.rotY);
+        const relX = ox - s.x;
+        const relZ = oz - s.z;
+        const lox = relX * c - relZ * sn;
+        const loz = relX * sn + relZ * c;
+        const ldx = dx * c - dz * sn;
+        const ldz = dx * sn + dz * c;
+        const t = intersectAABB(lox, loz, ldx, ldz, 0, 0, 1.15, 0.48);
+        if (t > 0 && t < bestT) {
+          bestT = t;
+          best = { kind: 'wall', dist: t, x: ox + dx * t, z: oz + dz * t, struct: s };
+        }
+      }
+
+      // 3) Solid Props (Trucks)
+      for (const pr of this.props) {
+        if (pr.kind !== 'truck') continue;
+        const vx = pr.x - ox;
+        const vz = pr.z - oz;
+        const proj = vx * dx + vz * dz;
+        if (proj > 0.1 && proj < bestT) {
+          const perp = Math.abs(vx * dz - vz * dx);
+          if (perp < pr.radius * 0.85) {
+            bestT = proj;
+            best = { kind: 'prop', dist: proj, x: ox + dx * proj, z: oz + dz * proj };
+          }
+        }
+      }
+
+      return best;
+    }
+
+    // --- VFX: Camera Shake, Shell Casings, Shockwaves, Explosions, Slash Arcs, Decals & Directional Particles ---
+    addCameraShake(amount) {
+      this.cameraShake = Math.min(1.15, Math.max(this.cameraShake, amount || 0.15));
+    }
+
+    triggerFlashLight(x, y, z, color, intensity, duration, distance) {
+      this.flashLight.position.set(x, y, z);
+      this.flashLight.color.setHex(color || 0xffbe55);
+      this.flashLight.distance = distance || 16;
+      this.flashBaseIntensity = intensity || 4.0;
+      this.flashMaxTimer = duration || 0.09;
+      this.flashTimer = this.flashMaxTimer;
+      this.flashLight.intensity = this.flashBaseIntensity;
+    }
+
+    // Eject spinning brass/red metallic shell casing to the right of the gun!
+    spawnShellCasing(x, y, z, yaw, isShotgun) {
+      if (this.casings.length > 48) {
+        const old = this.casings.shift();
+        this.scene.remove(old.mesh);
+      }
+      const geo = isShotgun
+        ? new THREE.BoxGeometry(0.08, 0.08, 0.18)
+        : new THREE.BoxGeometry(0.055, 0.055, 0.13);
+      const mat = G.Voxels.getMat(isShotgun ? 0xd63b2f : 0xf0c24b, {
+        preset: isShotgun ? 'paintedMetal' : 'gold',
+      });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      // Right vector perpendicular to player yaw
+      const rx = -Math.cos(yaw);
+      const rz = Math.sin(yaw);
+      const spd = 2.2 + Math.random() * 1.6;
+      const spread = (Math.random() - 0.5) * 1.1;
+      this.scene.add(m);
+      this.casings.push({
+        mesh: m,
+        vx: rx * spd + Math.sin(yaw) * spread,
+        vy: 2.3 + Math.random() * 1.4,
+        vz: rz * spd + Math.cos(yaw) * spread,
+        rvx: (Math.random() - 0.5) * 24,
+        rvy: (Math.random() - 0.5) * 24,
+        rvz: (Math.random() - 0.5) * 24,
+        life: 1.8 + Math.random() * 0.7,
+        maxLife: 2.5,
+      });
+    }
+
+    // Expanding glowing shockwave ring (explosions, railgun blasts, zombie kills)
+    spawnShockwaveRing(x, y, z, color, maxRadius, duration) {
+      const geo = new THREE.RingGeometry(0.65, 1.0, 24);
+      const mat = new THREE.MeshStandardMaterial({
+        color: color || 0xff9d3b,
+        emissive: color || 0xff8c29,
+        emissiveIntensity: 3.4,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        roughness: 0.2,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(x, y || 0.12, z);
+      mesh.scale.set(0.2, 0.2, 1);
+      this.scene.add(mesh);
+      const life = duration || 0.34;
+      this.shockwaves.push({
+        mesh,
+        kind: 'ring',
+        maxScale: maxRadius || 4.0,
+        life,
+        maxLife: life,
+      });
+    }
+
+    // Expanding volumetric HDR fireball dome for RPG & Grenade explosions!
+    spawnExplosionEffect(x, z, radius, isBig) {
+      const r = radius || 4.0;
+      const geo = new THREE.BoxGeometry(1, 1, 1);
+      const coreMat = new THREE.MeshStandardMaterial({
+        color: 0xfff0a8,
+        emissive: 0xff8826,
+        emissiveIntensity: 4.5,
         transparent: true,
         opacity: 0.95,
+        roughness: 0.2,
       });
-      const line = new THREE.Line(geo, mat);
-      this.scene.add(line);
-      this.tracers.push({ line, life: 0.075, maxLife: 0.075 });
+      const core = new THREE.Mesh(geo, coreMat);
+      core.position.set(x, 0.75, z);
+      core.rotation.set(Math.random(), Math.random(), Math.random());
+      core.scale.set(0.4, 0.4, 0.4);
+      this.scene.add(core);
+      this.shockwaves.push({
+        mesh: core,
+        kind: 'fireball',
+        maxScale: isBig ? r * 0.85 : r * 0.68,
+        life: isBig ? 0.32 : 0.24,
+        maxLife: isBig ? 0.32 : 0.24,
+      });
+
+      this.spawnShockwaveRing(x, 0.14, z, 0xff942e, r * 1.12, isBig ? 0.42 : 0.32);
+      if (isBig) {
+        this.spawnShockwaveRing(x, 0.18, z, 0xffe484, r * 0.72, 0.26);
+      }
+      // Scorch mark on ground
+      this.spawnGroundDecal(x, z, 0x1a1715, isBig ? r * 0.72 : r * 0.58, 0.58, 12.0);
+      // Sparks, fire chunks & rising dark smoke
+      this.spawnParticles(x, 0.7, z, 0xff7b29, isBig ? 28 : 16, isBig ? 9.0 : 6.2, isBig ? 0.28 : 0.22);
+      this.spawnParticles(x, 0.8, z, 0xffe066, isBig ? 18 : 10, isBig ? 7.5 : 5.2, 0.16);
+      this.spawnSmokePuff(x, 0.85, z, 0x2b2928, isBig ? 12 : 7, isBig ? 0.65 : 0.45, 3.2);
+    }
+
+    // Crisp glowing melee slash arc in front of the player!
+    spawnSlashArc(x, z, yaw, range, color) {
+      const r = Math.max(1.2, (range || 2.6) * 0.68);
+      const geo = new THREE.RingGeometry(r * 0.55, r, 16, 1, -Math.PI * 0.38, Math.PI * 0.76);
+      const col = color || 0xdcf4ff;
+      const mat = new THREE.MeshStandardMaterial({
+        color: col,
+        emissive: col,
+        emissiveIntensity: 3.0,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+        roughness: 0.2,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.rotation.z = yaw - Math.PI / 2;
+      mesh.position.set(x, 1.05, z);
+      this.scene.add(mesh);
+      this.shockwaves.push({
+        mesh,
+        kind: 'slash',
+        maxScale: 1.28,
+        life: 0.16,
+        maxLife: 0.16,
+      });
+    }
+
+    // Rising gun smoke / explosion smoke puffs
+    spawnSmokePuff(x, y, z, color, count, size, spreadSpeed) {
+      const geo = new THREE.BoxGeometry(size || 0.24, size || 0.24, size || 0.24);
+      for (let i = 0; i < (count || 3); i++) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: color || 0xc8cfd6,
+          transparent: true,
+          opacity: 0.45,
+          depthWrite: false,
+          roughness: 0.95,
+        });
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        const ang = Math.random() * Math.PI * 2;
+        const spd = (0.3 + Math.random() * 0.7) * (spreadSpeed || 1.2);
+        this.scene.add(m);
+        this.particles.push({
+          mesh: m,
+          vx: Math.cos(ang) * spd,
+          vy: 1.3 + Math.random() * 1.4,
+          vz: Math.sin(ang) * spd,
+          gravity: -1.6, // gently floats upward!
+          growRate: 2.2,
+          fadeMat: mat,
+          life: 0.45 + Math.random() * 0.35,
+          maxLife: 0.8,
+        });
+      }
+    }
+
+    // Muzzle spark burst + smoke puff on every gunshot
+    spawnMuzzleVfx(x, y, z, yaw, color, heavy) {
+      const fx = Math.sin(yaw);
+      const fz = Math.cos(yaw);
+      const count = heavy ? 8 : 4;
+      const geo = new THREE.BoxGeometry(0.09, 0.09, 0.18);
+      const mat = new THREE.MeshStandardMaterial({
+        color: color || 0xffe484,
+        emissive: color || 0xffb838,
+        emissiveIntensity: 3.8,
+        roughness: 0.2,
+      });
+      for (let i = 0; i < count; i++) {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        const spread = (Math.random() - 0.5) * 0.7;
+        const spd = (heavy ? 7.5 : 5.2) + Math.random() * 4.0;
+        const vx = Math.sin(yaw + spread) * spd;
+        const vz = Math.cos(yaw + spread) * spd;
+        m.lookAt(x + vx, y, z + vz);
+        this.scene.add(m);
+        this.particles.push({
+          mesh: m,
+          vx,
+          vy: 0.8 + Math.random() * 1.8,
+          vz,
+          gravity: 11,
+          life: 0.12 + Math.random() * 0.1,
+          maxLife: 0.22,
+        });
+      }
+      this.spawnSmokePuff(x + fx * 0.2, y + 0.05, z + fz * 0.2, 0xd8dfe6, heavy ? 3 : 1, heavy ? 0.26 : 0.18, 1.0);
+    }
+
+    // Directional hit impact burst (sparks + directional blood/debris spray!)
+    spawnDirectionalSpray(x, y, z, dirX, dirZ, color, count, speed, scale, glowing) {
+      const geo = new THREE.BoxGeometry(scale || 0.14, scale || 0.14, scale || 0.14);
+      const mat = new THREE.MeshStandardMaterial({
+        color: color,
+        emissive: glowing ? color : 0x000000,
+        emissiveIntensity: glowing ? 3.2 : 0,
+        roughness: glowing ? 0.2 : 0.45,
+      });
+      const baseAng = Math.atan2(dirX || 0, dirZ || 1);
+      for (let i = 0; i < count; i++) {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        const ang = baseAng + (Math.random() - 0.5) * 1.15;
+        const spd = (0.45 + Math.random() * 0.95) * (speed || 5.2);
+        this.scene.add(m);
+        this.particles.push({
+          mesh: m,
+          vx: Math.sin(ang) * spd,
+          vy: 1.6 + Math.random() * 3.0,
+          vz: Math.cos(ang) * spd,
+          gravity: 15,
+          life: 0.26 + Math.random() * 0.28,
+          maxLife: 0.54,
+        });
+      }
+    }
+
+    // Ground blood splat / explosion scorch voxel decal (fades out cleanly so memory stays tiny)
+    spawnGroundDecal(x, z, color, size, opacity, lifeSec) {
+      if (this.decals.length > 55) {
+        const old = this.decals.shift();
+        this.scene.remove(old.mesh);
+        old.mesh.geometry.dispose();
+        old.mesh.material.dispose();
+      }
+      const s = size || 0.7;
+      const geo = new THREE.PlaneGeometry(s, s * (0.75 + Math.random() * 0.45));
+      const mat = new THREE.MeshStandardMaterial({
+        color: color || 0x7d1212,
+        transparent: true,
+        opacity: opacity || 0.65,
+        depthWrite: false,
+        roughness: 0.55,
+      });
+      const m = new THREE.Mesh(geo, mat);
+      m.rotation.x = -Math.PI / 2;
+      m.rotation.z = Math.random() * Math.PI * 2;
+      m.position.set(x, 0.035 + Math.random() * 0.015, z);
+      this.scene.add(m);
+      const life = lifeSec || 8.0;
+      this.decals.push({ mesh: m, life, maxLife: life, baseOpacity: opacity || 0.65 });
+    }
+
+    // Dynamic traveling flame jet balls for Flamethrower!
+    spawnFlameJet(x, y, z, yaw, range) {
+      const geo = new THREE.BoxGeometry(0.26, 0.26, 0.26);
+      for (let i = 0; i < 4; i++) {
+        const col = i === 0 ? 0xfff099 : i < 3 ? 0xff7b29 : 0xe84820;
+        const mat = new THREE.MeshStandardMaterial({
+          color: col,
+          emissive: col,
+          emissiveIntensity: 3.5,
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+          roughness: 0.2,
+        });
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z);
+        const ang = yaw + (Math.random() - 0.5) * 0.48;
+        const spd = (range || 13) * (1.25 + Math.random() * 0.75);
+        this.scene.add(m);
+        this.particles.push({
+          mesh: m,
+          vx: Math.sin(ang) * spd,
+          vy: (Math.random() - 0.35) * 1.4,
+          vz: Math.cos(ang) * spd,
+          gravity: -2.2,
+          growRate: 3.4,
+          fadeMat: mat,
+          life: 0.24 + Math.random() * 0.16,
+          maxLife: 0.4,
+        });
+      }
+    }
+
+    spawnTracer(fromX, fromY, fromZ, toX, toY, toZ, color, thickness, duration) {
+      const dx = toX - fromX;
+      const dy = toY - fromY;
+      const dz = toZ - fromZ;
+      const len = Math.hypot(dx, dy, dz);
+      if (len < 0.05) return;
+
+      const thick = thickness || 0.065;
+      const geo = new THREE.BoxGeometry(thick, thick, len);
+      const colHex = color || 0xfff4c2;
+      const mat = new THREE.MeshStandardMaterial({
+        color: colHex,
+        emissive: colHex,
+        emissiveIntensity: thick > 0.1 ? 4.2 : 3.4,
+        transparent: true,
+        opacity: 0.95,
+        roughness: 0.2,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set((fromX + toX) * 0.5, (fromY + toY) * 0.5, (fromZ + toZ) * 0.5);
+      mesh.lookAt(toX, toY, toZ);
+      this.scene.add(mesh);
+      const life = duration || 0.085;
+      this.tracers.push({ mesh, life, maxLife: life });
     }
 
     spawnParticles(x, y, z, color, count, speed, scale) {
       const geo = new THREE.BoxGeometry(scale || 0.16, scale || 0.16, scale || 0.16);
-      const mat = new THREE.MeshBasicMaterial({ color: color });
+      const isGlowCol = color === 0xff7b29 || color === 0xf0b040 || color === 0xe85a2a || color === 0x55e87a;
+      const mat = new THREE.MeshStandardMaterial({
+        color: color,
+        emissive: isGlowCol ? color : 0x000000,
+        emissiveIntensity: isGlowCol ? 2.2 : 0,
+        roughness: 0.5,
+      });
       for (let i = 0; i < count; i++) {
         const m = new THREE.Mesh(geo, mat);
         m.position.set(x, y, z);
@@ -539,77 +1334,265 @@ window.Game = window.Game || {};
       }
     }
 
-    // --- Day/Night Lighting & Camera Update ---
+    // --- Day/Night Lighting, Moving Shadows & Camera Update ---
     setNightMode(isNight) {
       this.targetNight = isNight ? 1 : 0;
     }
 
+    isPointInNightVision(x, z, extraRadius) {
+      // During daytime or transition below threshold, everything is visible
+      if (this.nightFactor < 0.25) return true;
+      const v = this.nightVision;
+      const pad = extraRadius || 0.35;
+      const dx = x - v.playerX;
+      const dz = z - v.playerZ;
+      const dist = Math.hypot(dx, dz);
+
+      // 1) Immediate personal awareness radius around player
+      if (dist <= v.nearRadius + pad) return true;
+
+      // 2) Inside house visibility when player is indoors
+      if (this.houseInside) {
+        const b = this.houseBounds;
+        if (Math.abs(x) <= b.hw + 0.8 && Math.abs(z) <= b.hd + 0.8) return true;
+      }
+
+      // 3) Forward directional FOV cone
+      if (dist <= v.range + pad && dist > 0.0001) {
+        const cosAng = (dx * v.dirX + dz * v.dirZ) / dist;
+        if (cosAng >= v.cosHalf - 0.06) return true;
+      }
+      return false;
+    }
+
+    updateTitleAtmosphere(dt, nowMs) {
+      this.lightTime += dt;
+      const t = nowMs * 0.00024;
+      this.camera.position.set(Math.sin(t) * 5.2, 19.2, 11.8 + Math.cos(t) * 2.2);
+      this.camera.lookAt(0, 0.7, 0);
+      this.focusTarget.set(0, 0.7, 0);
+
+      this.nightFactor = 0.68;
+      this.ambientLight.color.setHex(0x6e8cb5);
+      this.ambientLight.intensity = 0.24;
+      this.hemiLight.intensity = 0.28;
+      this.sunLight.color.setHex(0xa8c8f5);
+      this.sunLight.intensity = 0.45;
+      // Gently orbiting moonlight casting moving shadows on title diorama!
+      const moonAng = this.lightTime * 0.16;
+      this.sunLight.position.set(Math.cos(moonAng) * 24, 28, Math.sin(moonAng) * 20);
+      this.sunLight.target.position.set(0, 0, 0);
+      this.fillLight.intensity = 0.22;
+
+      const bgCol = new THREE.Color(0x070c10);
+      this.scene.background = bgCol;
+      this.scene.fog.color.copy(bgCol);
+      this.scene.fog.near = 26;
+      this.scene.fog.far = 62;
+
+      if (this.houseGroup) {
+        const ud = this.houseGroup.userData;
+        if (ud.baseLights) {
+          ud.baseLights.forEach((pt, i) => {
+            pt.intensity = 1.9 + Math.sin(this.lightTime * 3.2 + i * 1.7) * 0.14;
+          });
+        }
+        if (ud.baseBulbs) {
+          ud.baseBulbs.forEach((bm) => (bm.emissiveIntensity = 2.6));
+        }
+        if (ud.flagMesh) {
+          ud.flagMesh.rotation.y = Math.sin(this.lightTime * 3.0) * 0.14;
+        }
+      }
+
+      if (this.postfx) {
+        const focusDist = this.camera.position.distanceTo(this.focusTarget);
+        this.postfx.setParams({
+          focusDist,
+          focusRange: 12.5,
+          maxBlur: 3.6,
+          bloomStrength: 0.58,
+          bloomThreshold: 1.05,
+          exposure: 0.92,
+          vignette: 0.44,
+          nightMask: 0.0,
+        });
+      }
+    }
+
     update(dt, playerPos, playerYaw, hasHelmetLight, hasWeaponLight) {
+      this.lightTime += dt;
+
       // Smoothly transition Day <-> Night
       this.nightFactor += (this.targetNight - this.nightFactor) * Math.min(1, dt * 1.4);
       const nf = this.nightFactor;
 
-      // Ambient & Sun intensity matching video's bright day vs dark moody night!
-      this.ambientLight.intensity = 0.60 - nf * 0.50;
-      this.hemiLight.intensity = 0.32 - nf * 0.27;
-      this.sunLight.intensity = 0.98 - nf * 0.88;
+      // Balanced Strong Ambient & Hemisphere light for clear voxel depth without washout
+      const dayAmb = new THREE.Color(0xdbe8d6);
+      const nightAmb = new THREE.Color(0x4b6a99);
+      this.ambientLight.color.copy(dayAmb).lerp(nightAmb, nf);
+      this.ambientLight.intensity = 0.44 - nf * 0.28;
 
-      const bgCol = new THREE.Color(0x141d15).lerp(new THREE.Color(0x040605), nf);
+      this.hemiLight.color.setHex(0xc8e4ff).lerp(new THREE.Color(0x4a70b0), nf);
+      this.hemiLight.groundColor.setHex(0x364429).lerp(new THREE.Color(0x111a22), nf);
+      this.hemiLight.intensity = 0.56 - nf * 0.34;
+
+      // Dynamic Sun / Moon light with moving angle so shadows glide realistically across terrain!
+      const sunCol = new THREE.Color(0xffecc2).lerp(new THREE.Color(0x8db6f2), nf);
+      this.sunLight.color.copy(sunCol);
+      this.sunLight.intensity = 1.08 - nf * 0.72;
+
+      // Subtle opposing rim/fill light to sculpt voxel edges
+      this.fillLight.intensity = 0.24 - nf * 0.10;
+
+      const bgCol = new THREE.Color(0x121d14).lerp(new THREE.Color(0x05090d), nf);
       this.scene.background = bgCol;
       this.scene.fog.color.copy(bgCol);
-      this.scene.fog.near = 36 - nf * 14;
-      this.scene.fog.far = 76 - nf * 32;
+      this.scene.fog.near = 36 - nf * 10;
+      this.scene.fog.far = 78 - nf * 26;
 
-      // Base spotlight poles glow brighter at night
-      if (this.houseGroup && this.houseGroup.userData.baseLights) {
-        const baseIntensity = 0.2 + nf * 2.2;
-        for (const pt of this.houseGroup.userData.baseLights) {
-          pt.intensity = baseIntensity;
+      // Base spotlight poles & interior lamp flicker
+      if (this.houseGroup) {
+        const ud = this.houseGroup.userData;
+        if (ud.baseLights) {
+          const baseIntensity = 0.25 + nf * 1.85;
+          for (let i = 0; i < ud.baseLights.length; i++) {
+            const flicker = Math.sin(this.lightTime * 4.1 + i * 2.1) * 0.06 * (0.4 + nf);
+            ud.baseLights[i].intensity = baseIntensity + flicker;
+          }
+        }
+        if (ud.baseBulbs) {
+          const bulbInt = 1.35 + nf * 1.65;
+          for (let i = 0; i < ud.baseBulbs.length; i++) {
+            ud.baseBulbs[i].emissiveIntensity = bulbInt;
+          }
+        }
+        if (ud.interiorLight) {
+          ud.interiorLight.intensity = 0.85 + Math.sin(this.lightTime * 7.5) * 0.08 + nf * 0.45;
+        }
+        if (ud.flagMesh) {
+          ud.flagMesh.rotation.y = Math.sin(this.lightTime * 3.4) * 0.16;
         }
       }
 
-      // Camera smooth follow
+      // Camera smooth follow + Punchy Camera Shake on Gunshots & Explosions!
       const targetCamX = playerPos.x + this.camOffset.x;
       const targetCamY = this.camOffset.y;
       const targetCamZ = playerPos.z + this.camOffset.z;
       this.camera.position.x += (targetCamX - this.camera.position.x) * Math.min(1, dt * 8);
       this.camera.position.y += (targetCamY - this.camera.position.y) * Math.min(1, dt * 8);
       this.camera.position.z += (targetCamZ - this.camera.position.z) * Math.min(1, dt * 8);
-      this.camera.lookAt(
-        this.camera.position.x,
-        0,
-        this.camera.position.z - this.camOffset.z
-      );
+      let shakeX = 0;
+      let shakeZ = 0;
+      if (this.cameraShake > 0.001) {
+        this.cameraShake = Math.max(0, this.cameraShake - dt * 3.8);
+        const amp = this.cameraShake * this.cameraShake * 0.85;
+        shakeX = (Math.random() - 0.5) * 2 * amp;
+        shakeZ = (Math.random() - 0.5) * 2 * amp;
+      }
+      const lookX = this.camera.position.x + shakeX;
+      const lookZ = this.camera.position.z - this.camOffset.z + shakeZ;
+      this.camera.lookAt(lookX, 0, lookZ);
+      this.focusTarget.set(playerPos.x, 0.85, playerPos.z);
 
-      // Keep shadow frustum centered near player
-      this.sunLight.position.set(playerPos.x + 18, 34, playerPos.z + 14);
+      // Update House See-Through when player walks behind house!
+      this.updateHouseTransparency(dt, playerPos);
+
+      // Dynamic moving sun/moon angle around the world so shadows visibly sweep & react!
+      const orbitAngle = 0.62 + Math.sin(this.lightTime * 0.085) * 0.48;
+      const sunRadius = 26;
+      const sunX = Math.cos(orbitAngle) * sunRadius;
+      const sunZ = Math.sin(orbitAngle) * sunRadius;
+      const sunY = 26 + Math.cos(this.lightTime * 0.085) * 7.5;
+      this.sunLight.position.set(playerPos.x + sunX, sunY, playerPos.z + sunZ);
       this.sunLight.target.position.set(playerPos.x, 0, playerPos.z);
 
-      // Player lights (Night vision & Tactical light / Lighted helmet)
+      this.fillLight.position.set(playerPos.x - sunX * 0.8, 16, playerPos.z - sunZ * 0.8);
+      this.fillLight.target.position.set(playerPos.x, 0, playerPos.z);
+
+      // Player personal glow + Dynamic shadow-casting Tactical SpotLight
       const dirX = Math.sin(playerYaw);
       const dirZ = Math.cos(playerYaw);
       this.playerGlowLight.position.set(playerPos.x, 2.5, playerPos.z);
       if (hasHelmetLight) {
-        this.playerGlowLight.intensity = 0.4 + nf * 2.6;
+        this.playerGlowLight.intensity = 0.35 + nf * 2.1;
         this.playerGlowLight.distance = 17;
       } else {
-        // Soft default personal visibility aura at night so player is never completely blind
-        this.playerGlowLight.intensity = nf * 1.15;
+        this.playerGlowLight.intensity = 0.12 + nf * 1.0;
         this.playerGlowLight.distance = 11;
       }
 
-      this.playerSpotLight.position.set(playerPos.x, 2.2, playerPos.z);
+      // Spotlight follows player aim and casts real-time rotating shadows across objects!
+      const visionRange =
+        hasHelmetLight && hasWeaponLight
+          ? 27.5
+          : hasHelmetLight || hasWeaponLight
+            ? 22.5
+            : 16.5;
+      const visionHalfDeg = hasHelmetLight ? 52 : hasWeaponLight ? 46 : 42;
+      const visionHalfRad = (visionHalfDeg * Math.PI) / 180;
+      const nearRadius = hasHelmetLight ? 5.2 : 3.8;
+
+      this.nightVision.active = nf >= 0.25;
+      this.nightVision.playerX = playerPos.x;
+      this.nightVision.playerZ = playerPos.z;
+      this.nightVision.dirX = dirX;
+      this.nightVision.dirZ = dirZ;
+      this.nightVision.range = visionRange;
+      this.nightVision.cosHalf = Math.cos(visionHalfRad);
+      this.nightVision.nearRadius = nearRadius;
+
+      this.playerSpotLight.position.set(playerPos.x + dirX * 0.35, 2.35, playerPos.z + dirZ * 0.35);
       this.playerSpotTarget.position.set(
-        playerPos.x + dirX * 10,
-        0,
-        playerPos.z + dirZ * 10
+        playerPos.x + dirX * 11,
+        0.2,
+        playerPos.z + dirZ * 11
       );
+      this.playerSpotLight.angle = Math.min(Math.PI / 2.6, visionHalfRad * 0.95);
       if (hasHelmetLight || hasWeaponLight) {
-        this.playerSpotLight.intensity = 0.5 + nf * 3.4;
-        this.playerSpotLight.distance = hasHelmetLight && hasWeaponLight ? 32 : 25;
+        this.playerSpotLight.intensity = 0.7 + nf * 3.8;
+        this.playerSpotLight.distance = visionRange + 6;
       } else {
-        this.playerSpotLight.intensity = nf * 0.9;
-        this.playerSpotLight.distance = 16;
+        // Subtle dynamic tactical beam in day, crisp clear beam inside FOV cone at night
+        this.playerSpotLight.intensity = 0.32 + nf * 2.55;
+        this.playerSpotLight.distance = visionRange + 5;
+      }
+
+      // Dynamic muzzle/explosion flash light decay
+      if (this.flashTimer > 0) {
+        this.flashTimer = Math.max(0, this.flashTimer - dt);
+        const ratio = this.flashTimer / Math.max(0.001, this.flashMaxTimer);
+        this.flashLight.intensity = this.flashBaseIntensity * ratio * ratio;
+      } else {
+        this.flashLight.intensity = 0;
+      }
+
+      // Update Post-Processing parameters dynamically (Razor-sharp play area + Night Vision Cone Mask + HDR Bloom)
+      if (this.postfx) {
+        this.camera.updateMatrixWorld();
+        this._invViewProj.multiplyMatrices(
+          this.camera.matrixWorld,
+          this.camera.projectionMatrixInverse
+        );
+        const focusDist = this.camera.position.distanceTo(this.focusTarget);
+        this.postfx.setParams({
+          focusDist: focusDist,
+          focusRange: 13.5,
+          maxBlur: 3.2,
+          bloomStrength: 0.38 + nf * 0.30,
+          bloomThreshold: 1.28 - nf * 0.22,
+          exposure: 0.88 + nf * 0.14,
+          vignette: 0.30 + nf * 0.12,
+          invViewProj: this._invViewProj,
+          playerPos: playerPos,
+          playerDir: { x: dirX, z: dirZ },
+          visionRange: visionRange,
+          visionCosHalf: this.nightVision.cosHalf,
+          nearRadius: nearRadius,
+          nightMask: nf,
+          houseHalf: this.houseBounds,
+          insideHouse: this.houseInside,
+        });
       }
 
       // Resource hit shake animation
@@ -624,42 +1607,139 @@ window.Game = window.Game || {};
         }
       }
 
-      // Particles update
+      // Particles update (supports gravity, rising smoke/flame expansion, fade)
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
         p.life -= dt;
         if (p.life <= 0) {
           this.scene.remove(p.mesh);
+          if (p.fadeMat) p.fadeMat.dispose();
           this.particles.splice(i, 1);
           continue;
         }
-        p.vy -= 14 * dt;
+        const grav = p.gravity !== undefined ? p.gravity : 14;
+        p.vy -= grav * dt;
         p.mesh.position.x += p.vx * dt;
         p.mesh.position.y = Math.max(0.08, p.mesh.position.y + p.vy * dt);
         p.mesh.position.z += p.vz * dt;
         p.mesh.rotation.x += 6 * dt;
         p.mesh.rotation.y += 5 * dt;
-        if (p.mesh.position.y <= 0.09) {
-          p.vx *= 0.7;
-          p.vz *= 0.7;
+        if (p.growRate) {
+          const s = 1 + p.growRate * dt;
+          p.mesh.scale.multiplyScalar(s);
+        }
+        if (p.fadeMat && p.maxLife) {
+          p.fadeMat.opacity = Math.max(0, (p.life / p.maxLife) * 0.82);
+        }
+        if (grav > 0 && p.mesh.position.y <= 0.09) {
+          p.vx *= 0.68;
+          p.vz *= 0.68;
         }
       }
 
-      // Tracers update
+      // Shell Casings physics (spinning brass shells bouncing on the ground!)
+      for (let i = this.casings.length - 1; i >= 0; i--) {
+        const c = this.casings[i];
+        c.life -= dt;
+        if (c.life <= 0) {
+          this.scene.remove(c.mesh);
+          c.mesh.geometry.dispose();
+          this.casings.splice(i, 1);
+          continue;
+        }
+        c.vy -= 18 * dt;
+        c.mesh.position.x += c.vx * dt;
+        c.mesh.position.y += c.vy * dt;
+        c.mesh.position.z += c.vz * dt;
+        if (c.mesh.position.y <= 0.05) {
+          c.mesh.position.y = 0.05;
+          if (Math.abs(c.vy) > 0.6) {
+            c.vy = -c.vy * 0.36;
+          } else {
+            c.vy = 0;
+          }
+          c.vx *= 0.62;
+          c.vz *= 0.62;
+          c.rvx *= 0.55;
+          c.rvy *= 0.55;
+          c.rvz *= 0.55;
+        }
+        c.mesh.rotation.x += c.rvx * dt;
+        c.mesh.rotation.y += c.rvy * dt;
+        c.mesh.rotation.z += c.rvz * dt;
+      }
+
+      // Expanding Shockwaves, Explosion Fireballs & Slash Arcs
+      for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+        const sw = this.shockwaves[i];
+        sw.life -= dt;
+        if (sw.life <= 0) {
+          this.scene.remove(sw.mesh);
+          sw.mesh.geometry.dispose();
+          sw.mesh.material.dispose();
+          this.shockwaves.splice(i, 1);
+          continue;
+        }
+        const t = 1 - sw.life / sw.maxLife;
+        const ease = 1 - Math.pow(1 - t, 2.4);
+        if (sw.kind === 'ring') {
+          const s = 0.25 + ease * sw.maxScale;
+          sw.mesh.scale.set(s, s, 1);
+          sw.mesh.material.opacity = (1 - t) * 0.92;
+        } else if (sw.kind === 'fireball') {
+          const s = 0.4 + ease * sw.maxScale;
+          sw.mesh.scale.set(s, s * 0.85, s);
+          sw.mesh.rotation.y += dt * 4;
+          sw.mesh.material.opacity = Math.max(0, (1 - t * t) * 0.92);
+          sw.mesh.material.emissiveIntensity = 4.5 * (1 - t * 0.7);
+        } else if (sw.kind === 'slash') {
+          const s = 0.85 + ease * 0.4;
+          sw.mesh.scale.set(s, s, 1);
+          sw.mesh.material.opacity = (1 - t) * 0.88;
+        }
+      }
+
+      // Ground Blood Splats & Scorch Decals fade out gently
+      for (let i = this.decals.length - 1; i >= 0; i--) {
+        const dc = this.decals[i];
+        dc.life -= dt;
+        if (dc.life <= 0) {
+          this.scene.remove(dc.mesh);
+          dc.mesh.geometry.dispose();
+          dc.mesh.material.dispose();
+          this.decals.splice(i, 1);
+          continue;
+        }
+        if (dc.life < 2.0) {
+          dc.mesh.material.opacity = dc.baseOpacity * (dc.life / 2.0);
+        }
+      }
+
+      // HDR Tracers update
       for (let i = this.tracers.length - 1; i >= 0; i--) {
         const t = this.tracers[i];
         t.life -= dt;
         if (t.life <= 0) {
-          this.scene.remove(t.line);
-          t.line.geometry.dispose();
+          this.scene.remove(t.mesh);
+          t.mesh.geometry.dispose();
+          t.mesh.material.dispose();
           this.tracers.splice(i, 1);
         } else {
-          t.line.material.opacity = t.life / t.maxLife;
+          t.mesh.material.opacity = t.life / t.maxLife;
         }
       }
     }
 
     render() {
+      if (this.postfx && this.postfx.enabled) {
+        try {
+          this.postfx.render(this.scene, this.camera);
+          return;
+        } catch (err) {
+          console.warn('PostFX fallback:', err);
+          this.postfx.enabled = false;
+        }
+      }
       this.renderer.render(this.scene, this.camera);
     }
   }

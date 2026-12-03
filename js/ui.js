@@ -30,20 +30,38 @@ window.Game = window.Game || {};
       this.activeTab = 'inventory';
       this.craftFilter = 'all';
       this.dragSource = null; // { cont, idx }
+      this.lootLabelMap = new Map(); // dropId -> { el, count }
 
       // Cache elements
       this.el = {
         titleScreen: document.getElementById('title-screen'),
         callsignInput: document.getElementById('callsign-input'),
         btnStart: document.getElementById('btn-start-game'),
+        saveResumeBox: document.getElementById('save-resume-box'),
+        saveMetaText: document.getElementById('save-meta-text'),
+        btnContinueSolo: document.getElementById('btn-continue-solo'),
+        btnDeleteSave: document.getElementById('btn-delete-save'),
+        btnCreateRoom: document.getElementById('btn-create-room'),
+        btnCreateRoomSave: document.getElementById('btn-create-room-save'),
+        roomCodeInput: document.getElementById('room-code-input'),
+        btnJoinCode: document.getElementById('btn-join-code'),
         serverUrlInput: document.getElementById('server-url-input'),
         btnConnectServer: document.getElementById('btn-connect-server'),
         onlineStatusMsg: document.getElementById('online-status-msg'),
         roomListBox: document.getElementById('room-list-box'),
         netStatusBar: document.getElementById('net-status-bar'),
+        hudRoomCodeBtn: document.getElementById('hud-room-code-btn'),
+        hudRoomCodeVal: document.getElementById('hud-room-code-val'),
+        pauseRoomCodeBox: document.getElementById('pause-room-code-box'),
+        pauseRoomCodeVal: document.getElementById('pause-room-code-val'),
+        btnPauseCopyCode: document.getElementById('btn-pause-copy-code'),
         hud: document.getElementById('hud'),
         reticle: document.getElementById('aim-reticle'),
+        reticleHitmark: document.getElementById('reticle-hitmark'),
+        damageNumbers: document.getElementById('damage-numbers'),
         dmgVig: document.getElementById('damage-vignette'),
+        infectVig: document.getElementById('infection-vignette'),
+        statusBanner: document.getElementById('status-banner'),
 
         playerName: document.getElementById('hud-player-name'),
         hpFill: document.getElementById('hud-hp-fill'),
@@ -66,6 +84,9 @@ window.Game = window.Game || {};
         noticeFeed: document.getElementById('notice-feed'),
         btnMute: document.getElementById('btn-mute'),
         worldPrompt: document.getElementById('world-prompt'),
+        stationChest: document.getElementById('station-label-chest'),
+        stationBench: document.getElementById('station-label-bench'),
+        lootLabels: document.getElementById('loot-labels'),
         hotbarList: document.getElementById('hotbar-list'),
         insideBadge: document.getElementById('inside-house-badge'),
 
@@ -103,6 +124,8 @@ window.Game = window.Game || {};
 
         pauseModal: document.getElementById('pause-modal'),
         btnResume: document.getElementById('btn-resume'),
+        btnSaveNow: document.getElementById('btn-save-now'),
+        btnSaveAndTitle: document.getElementById('btn-save-and-title'),
         btnRestartPause: document.getElementById('btn-restart-pause'),
         btnToTitle: document.getElementById('btn-to-title'),
 
@@ -117,12 +140,124 @@ window.Game = window.Game || {};
       };
 
       this.bindEvents();
+      this.renderSaveUI();
+    }
+
+    renderSaveUI() {
+      const meta = this.game && this.game.getSaveMeta ? this.game.getSaveMeta() : null;
+      if (this.el.saveResumeBox) {
+        this.el.saveResumeBox.classList.toggle('hidden', !meta);
+      }
+      if (this.el.btnCreateRoomSave) {
+        this.el.btnCreateRoomSave.classList.toggle('hidden', !meta);
+      }
+      if (meta && this.el.saveMetaText) {
+        const dt = new Date(meta.savedAt);
+        const hm =
+          String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0');
+        const wallTxt = meta.wallLv > 0 ? ` ・ 城壁Lv.${meta.wallLv}` : '';
+        this.el.saveMetaText.textContent = `Wave ${meta.wave} ・ 拠点Lv.${meta.houseLv}${wallTxt} (${hm})`;
+      }
     }
 
     bindEvents() {
       this.el.btnStart.addEventListener('click', () => {
         this.game.startGame(this.el.callsignInput.value, false);
       });
+
+      if (this.el.btnContinueSolo) {
+        this.el.btnContinueSolo.addEventListener('click', () => {
+          this.game.loadSavedGame(this.el.callsignInput.value, false);
+        });
+      }
+
+      if (this.el.btnDeleteSave) {
+        this.el.btnDeleteSave.addEventListener('click', () => {
+          this.game.deleteSave();
+          if (this.el.onlineStatusMsg) {
+            this.el.onlineStatusMsg.className = 'online-status-msg';
+            this.el.onlineStatusMsg.textContent = 'セーブデータを削除しました。';
+          }
+        });
+      }
+
+      const startOnlineRoom = (useSave) => {
+        this.el.btnCreateRoom.disabled = true;
+        if (this.el.btnCreateRoomSave) this.el.btnCreateRoomSave.disabled = true;
+        this.el.btnJoinCode.disabled = true;
+        this.game.net.createRoomByCode(
+          this.el.callsignInput.value,
+          (statusMsg) => {
+            this.el.onlineStatusMsg.className = 'online-status-msg ok';
+            this.el.onlineStatusMsg.textContent = statusMsg;
+          },
+          (errMsg) => {
+            this.el.btnCreateRoom.disabled = false;
+            if (this.el.btnCreateRoomSave) this.el.btnCreateRoomSave.disabled = false;
+            this.el.btnJoinCode.disabled = false;
+            this.el.onlineStatusMsg.className = 'online-status-msg err';
+            this.el.onlineStatusMsg.textContent = errMsg;
+          },
+          0,
+          useSave
+        );
+      };
+
+      if (this.el.btnCreateRoom) {
+        this.el.btnCreateRoom.addEventListener('click', () => startOnlineRoom(false));
+      }
+      if (this.el.btnCreateRoomSave) {
+        this.el.btnCreateRoomSave.addEventListener('click', () => startOnlineRoom(true));
+      }
+
+      const triggerJoinCode = () => {
+        const code = this.el.roomCodeInput ? this.el.roomCodeInput.value : '';
+        this.el.btnCreateRoom.disabled = true;
+        this.el.btnJoinCode.disabled = true;
+        this.game.net.joinRoomByCode(
+          code,
+          this.el.callsignInput.value,
+          (statusMsg) => {
+            this.el.onlineStatusMsg.className = 'online-status-msg ok';
+            this.el.onlineStatusMsg.textContent = statusMsg;
+          },
+          (errMsg) => {
+            this.el.btnCreateRoom.disabled = false;
+            this.el.btnJoinCode.disabled = false;
+            this.el.onlineStatusMsg.className = 'online-status-msg err';
+            this.el.onlineStatusMsg.textContent = errMsg;
+          }
+        );
+      };
+
+      if (this.el.btnJoinCode) {
+        this.el.btnJoinCode.addEventListener('click', triggerJoinCode);
+      }
+      if (this.el.roomCodeInput) {
+        this.el.roomCodeInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') triggerJoinCode();
+        });
+      }
+
+      const copyRoomCode = () => {
+        const code = this.game.net ? this.game.net.getRoomCode() : '';
+        if (!code) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(code).then(
+            () => this.pushNotice(`部屋コード「${code}」をコピーしました！`, 'good'),
+            () => this.pushNotice(`部屋コード：${code}`, 'info')
+          );
+        } else {
+          this.pushNotice(`部屋コード：${code}`, 'info');
+        }
+      };
+
+      if (this.el.hudRoomCodeBtn) {
+        this.el.hudRoomCodeBtn.addEventListener('click', copyRoomCode);
+      }
+      if (this.el.btnPauseCopyCode) {
+        this.el.btnPauseCopyCode.addEventListener('click', copyRoomCode);
+      }
 
       this.el.btnConnectServer.addEventListener('click', () => {
         const url = this.el.serverUrlInput.value;
@@ -180,6 +315,22 @@ window.Game = window.Game || {};
         this.game.state = 'playing';
         this.showPause(false);
       });
+      if (this.el.btnSaveNow) {
+        this.el.btnSaveNow.addEventListener('click', () => {
+          if (this.game.saveGame(false)) {
+            this.el.btnSaveNow.textContent = 'セーブしました！';
+            setTimeout(() => {
+              if (this.el.btnSaveNow) this.el.btnSaveNow.textContent = '現在の状態をセーブ';
+            }, 1400);
+          }
+        });
+      }
+      if (this.el.btnSaveAndTitle) {
+        this.el.btnSaveAndTitle.addEventListener('click', () => {
+          this.game.saveGame(false);
+          this.returnToTitle();
+        });
+      }
       this.el.btnRestartPause.addEventListener('click', () => {
         this.showPause(false);
         this.game.startGame(this.game.playerName);
@@ -214,33 +365,66 @@ window.Game = window.Game || {};
     }
 
     renderNetStatus() {
-      if (!this.el.netStatusBar) return;
-      if (this.game.net && this.game.net.isOnline()) {
-        const count = this.game.net.peers.size + 1;
-        const role = this.game.net.isHost() ? 'ホスト' : 'ゲスト';
-        this.el.netStatusBar.textContent = `オンライン: 部屋${this.game.net.roomName} (${count}/8 ・ ${role})`;
-      } else {
-        this.el.netStatusBar.textContent = 'ソロ (ローカル)';
+      const online = this.game.net && this.game.net.isOnline();
+      const code = online ? this.game.net.getRoomCode() : '';
+
+      if (this.el.netStatusBar) {
+        if (online) {
+          const count = this.game.net.peers.size + 1;
+          const role = this.game.net.isHost() ? 'ホスト' : 'ゲスト';
+          this.el.netStatusBar.textContent = `オンライン: 部屋 ${code || this.game.net.roomName} (${count}/8 ・ ${role})`;
+        } else {
+          this.el.netStatusBar.textContent = 'ソロ (ローカル)';
+        }
+      }
+
+      if (this.el.hudRoomCodeBtn && this.el.hudRoomCodeVal) {
+        if (online && code) {
+          this.el.hudRoomCodeVal.textContent = code;
+          this.el.hudRoomCodeBtn.classList.remove('hidden');
+        } else {
+          this.el.hudRoomCodeBtn.classList.add('hidden');
+        }
+      }
+
+      if (this.el.pauseRoomCodeBox && this.el.pauseRoomCodeVal) {
+        if (online && code) {
+          this.el.pauseRoomCodeVal.textContent = code;
+          this.el.pauseRoomCodeBox.classList.remove('hidden');
+        } else {
+          this.el.pauseRoomCodeBox.classList.add('hidden');
+        }
       }
     }
 
     returnToTitle() {
       if (this.game.net) this.game.net.disconnect();
+      if (this.el.btnCreateRoom) this.el.btnCreateRoom.disabled = false;
+      if (this.el.btnCreateRoomSave) this.el.btnCreateRoomSave.disabled = false;
+      if (this.el.btnJoinCode) this.el.btnJoinCode.disabled = false;
       this.el.roomListBox.classList.add('hidden');
       this.el.onlineStatusMsg.className = 'online-status-msg';
-      this.el.onlineStatusMsg.textContent = 'サーバー未接続時はソロで遊べます。';
+      this.el.onlineStatusMsg.textContent = '部屋を作るとコードが発行されます。友達に伝えるだけで合流可能！';
       this.el.pauseModal.classList.add('hidden');
       this.el.gameoverModal.classList.add('hidden');
       this.el.modal.classList.add('hidden');
       this.el.hud.classList.add('hidden');
       this.el.reticle.classList.add('hidden');
+      if (this.el.damageNumbers) this.el.damageNumbers.innerHTML = '';
+      if (this.el.infectVig) this.el.infectVig.classList.remove('active');
+      if (this.el.statusBanner) this.el.statusBanner.classList.add('hidden');
+      this.clearLootLabels();
       document.body.classList.remove('playing-cursor');
       this.el.titleScreen.classList.remove('hidden');
       this.game.state = 'title';
       this.game.world.resetWorld();
+      this.renderSaveUI();
     }
 
     onGameStart() {
+      if (this.el.btnCreateRoom) this.el.btnCreateRoom.disabled = false;
+      if (this.el.btnCreateRoomSave) this.el.btnCreateRoomSave.disabled = false;
+      if (this.el.btnJoinCode) this.el.btnJoinCode.disabled = false;
       this.el.titleScreen.classList.add('hidden');
       this.el.pauseModal.classList.add('hidden');
       this.el.gameoverModal.classList.add('hidden');
@@ -249,6 +433,10 @@ window.Game = window.Game || {};
       this.el.reticle.classList.remove('hidden');
       document.body.classList.add('playing-cursor');
       this.el.noticeFeed.innerHTML = '';
+      if (this.el.damageNumbers) this.el.damageNumbers.innerHTML = '';
+      if (this.el.infectVig) this.el.infectVig.classList.remove('active');
+      if (this.el.statusBanner) this.el.statusBanner.classList.add('hidden');
+      this.clearLootLabels();
       this.el.playerName.textContent = this.game.playerName;
       this.renderNetStatus();
       this.renderAll();
@@ -268,12 +456,75 @@ window.Game = window.Game || {};
       this.el.resScore.textContent = this.game.score.toLocaleString();
       this.el.gameoverModal.classList.remove('hidden');
       this.el.reticle.classList.add('hidden');
+      if (this.el.infectVig) this.el.infectVig.classList.remove('active');
+      if (this.el.statusBanner) this.el.statusBanner.classList.add('hidden');
+      this.clearLootLabels();
       document.body.classList.remove('playing-cursor');
     }
 
     updateReticle(x, y) {
       this.el.reticle.style.left = x + 'px';
       this.el.reticle.style.top = y + 'px';
+    }
+
+    pulseReticle(heavy) {
+      const r = this.el.reticle;
+      if (!r) return;
+      r.classList.remove('recoil', 'recoil-heavy');
+      // Force reflow so rapid full-auto shots re-trigger smoothly
+      void r.offsetWidth;
+      r.classList.add(heavy ? 'recoil-heavy' : 'recoil');
+      clearTimeout(this._reticleTimer);
+      this._reticleTimer = setTimeout(() => {
+        r.classList.remove('recoil', 'recoil-heavy');
+      }, heavy ? 115 : 68);
+    }
+
+    flashHitMarker(killed) {
+      const hm = this.el.reticleHitmark;
+      if (!hm) return;
+      hm.classList.remove('show', 'kill');
+      void hm.offsetWidth;
+      hm.classList.add(killed ? 'kill' : 'show');
+      clearTimeout(this._hitmarkTimer);
+      this._hitmarkTimer = setTimeout(() => {
+        hm.classList.remove('show', 'kill');
+      }, killed ? 190 : 105);
+    }
+
+    spawnDamageNumber(wx, wy, wz, amount, hitKind, killed) {
+      const wrap = this.el.damageNumbers;
+      const world = this.game && this.game.world;
+      if (!wrap || !world || !world.camera || !amount) return;
+
+      const v = new THREE.Vector3(wx, wy, wz);
+      v.project(world.camera);
+      if (v.z > 1) return; // Behind camera
+
+      const sx = (v.x * 0.5 + 0.5) * window.innerWidth + (Math.random() - 0.5) * 26;
+      const sy = (-v.y * 0.5 + 0.5) * window.innerHeight + (Math.random() - 0.5) * 14;
+      if (sx < -40 || sx > window.innerWidth + 40 || sy < -40 || sy > window.innerHeight + 40) return;
+
+      const el = document.createElement('div');
+      let cls = 'dmg-pop';
+      if (killed) cls += ' kill';
+      else if (hitKind === 'blast') cls += ' blast';
+      else if (hitKind === 'plasma') cls += ' plasma';
+      else if (hitKind === 'flame') cls += ' flame';
+      else if (hitKind === 'melee') cls += ' melee';
+
+      el.className = cls;
+      el.textContent = killed ? `${amount.toLocaleString()}!` : amount.toLocaleString();
+      el.style.left = Math.round(sx) + 'px';
+      el.style.top = Math.round(sy) + 'px';
+      wrap.appendChild(el);
+
+      while (wrap.children.length > 28) {
+        wrap.removeChild(wrap.firstChild);
+      }
+      setTimeout(() => {
+        if (el.parentNode === wrap) wrap.removeChild(el);
+      }, killed ? 740 : 680);
     }
 
     flashDamage() {
@@ -313,15 +564,19 @@ window.Game = window.Game || {};
       const p = this.game.player;
       const pct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
       this.el.hpFill.style.width = pct + '%';
-      this.el.hpText.textContent = `HP ${Math.ceil(p.hp)}`;
+      this.el.hpText.textContent = `HP ${Math.ceil(p.hp)} / ${p.maxHp}`;
       this.el.kills.textContent = this.game.kills;
       this.el.score.textContent = this.game.score.toLocaleString();
 
       const head = this.game.inv.equip.head;
       const body = this.game.inv.equip.body;
-      this.el.headLabel.textContent = head ? G.ITEMS[head.id].name : '頭部なし';
+      this.el.headLabel.textContent = head
+        ? `${G.ITEMS[head.id].name} Lv.${head.upgradeLv || 1}`
+        : '頭部なし';
       this.el.headLabel.classList.toggle('equipped', !!head);
-      this.el.bodyLabel.textContent = body ? G.ITEMS[body.id].name : '胴体なし';
+      this.el.bodyLabel.textContent = body
+        ? `${G.ITEMS[body.id].name} Lv.${body.upgradeLv || 1}`
+        : '胴体なし';
       this.el.bodyLabel.classList.toggle('equipped', !!body);
     }
 
@@ -404,7 +659,8 @@ window.Game = window.Game || {};
         return;
       }
       const def = G.ITEMS[sel.id];
-      this.el.weaponName.textContent = def.name;
+      const lvTag = sel.upgradeLv && sel.upgradeLv > 1 ? ` Lv.${sel.upgradeLv}` : '';
+      this.el.weaponName.textContent = def.name + lvTag;
       if (def.weaponType === 'gun') {
         const st = inv.getWeaponStats(sel);
         const res = inv.countItem(st.ammoType, false);
@@ -421,10 +677,15 @@ window.Game = window.Game || {};
         }
         this.el.weaponAtts.innerHTML = attsHtml;
       } else if (def.category === 'buildable') {
+        let capTxt = '設置可能';
+        if (def.maxPlaced && this.game && this.game.world) {
+          const cur = this.game.world.structures.filter((s) => s.itemId === sel.id).length;
+          capTxt = `設置 ${cur}/${def.maxPlaced}`;
+        }
         this.el.weaponAtts.innerHTML = '<span class="att-tag">[左]設置 [R/右]90°回転</span>';
         this.el.ammoMag.textContent = 'x' + sel.count;
         this.el.ammoSep.textContent = '';
-        this.el.ammoRes.textContent = '設置可能';
+        this.el.ammoRes.textContent = capTxt;
       } else if (def.category === 'tool') {
         const hint = def.toolType === 'axe' ? '木を伐採' : '岩・鉱石を採掘';
         this.el.weaponAtts.innerHTML = `<span class="att-tag">${hint}</span>`;
@@ -457,16 +718,49 @@ window.Game = window.Game || {};
         this.el.reloadWrap.classList.add('hidden');
       }
 
+      // Infection vignette & Infection / 60s House Respawn status banner
+      if (this.el.infectVig) {
+        this.el.infectVig.classList.toggle('active', !!p.infected);
+      }
+      if (this.el.statusBanner) {
+        if (p.deadRespawnTimer > 0) {
+          const sec = Math.ceil(p.deadRespawnTimer);
+          this.el.statusBanner.className = 'status-banner respawn';
+          this.el.statusBanner.innerHTML = `
+            <div class="status-banner-title">仲間に鎮圧されました — 家から復活まで 残り ${sec} 秒</div>
+            <div class="status-banner-sub">1分経過すると安全な家の中からHP全快で復活します</div>
+          `;
+        } else if (p.infected) {
+          const sec = Math.ceil(p.infectedTimer || 0);
+          this.el.statusBanner.className = 'status-banner infected';
+          this.el.statusBanner.innerHTML = `
+            <div class="status-banner-title">☣ ゾンビ感染中！ 残り ${sec} 秒（操作不能）</div>
+            <div class="status-banner-sub">味方や家を勝手に攻撃中！未感染の仲間が近くで [E] で回復薬を飲ませると即治療できます</div>
+          `;
+        } else {
+          this.el.statusBanner.className = 'status-banner hidden';
+        }
+      }
+
       // Inside house badge
       this.el.insideBadge.classList.toggle('hidden', !p.insideHouse);
 
-      // Context prompt (Drops / Chest / Workbench / Door)
-      if (this.game.modalOpen) {
+      // Context prompt & 3D World Station Labels (Chest / Crafting Workbench)
+      if (this.game.modalOpen || p.infected || p.deadRespawnTimer > 0) {
         this.el.worldPrompt.classList.add('hidden');
+        this.hideStationLabels();
+        if (this.el.lootLabels) this.el.lootLabels.classList.add('hidden');
         return;
       }
 
-      let promptMsg = '';
+      if (this.el.lootLabels) this.el.lootLabels.classList.remove('hidden');
+      this.updateStationLabels();
+      this.updateLootLabels();
+
+      let promptHtml = '';
+      // Highest priority: Cure nearby infected co-op ally with a Medkit!
+      const nearInfected = this.game.findNearbyInfectedPeer ? this.game.findNearbyInfectedPeer(3.3) : null;
+
       // Nearest drop check
       let nearDrop = null;
       let bestDropD = 2.6;
@@ -478,33 +772,231 @@ window.Game = window.Game || {};
         }
       }
 
-      if (nearDrop) {
+      if (nearInfected) {
+        const hasMed = this.game.inv.countItem('medkit', false) > 0;
+        if (hasMed) {
+          promptHtml = `<kbd class="prompt-key">E</kbd> 回復薬を飲ませて「${nearInfected.name}」の感染を治療する（回復薬 -1）`;
+        } else {
+          promptHtml = `☣ 「${nearInfected.name}」が感染中！回復薬で <kbd class="prompt-key">E</kbd> 治療（撃って倒すと1分後に家から復活）`;
+        }
+      } else if (nearDrop) {
         const def = G.ITEMS[nearDrop.itemId];
-        promptMsg = `[F] 拾う：${def.name}${def.stackable ? ' x' + nearDrop.count : ''}`;
+        promptHtml = `<kbd class="prompt-key">F</kbd> 拾う：${def.name}${def.stackable ? ' x' + nearDrop.count : ''}`;
       } else if (p.insideHouse) {
         const cp = this.game.world.getChestWorldPos();
         const bp = this.game.world.getBenchWorldPos();
         const dc = Math.hypot(p.x - cp.x, p.z - cp.z);
         const db = Math.hypot(p.x - bp.x, p.z - bp.z);
-        if (dc < 2.6 && dc <= db) {
-          promptMsg = '[E] 家のチェストを開く（アイテムを出し入れ）';
-        } else if (db < 2.6) {
-          promptMsg = '[E] 作業台を開く（家の強化・クラフト・アタッチメント）';
+        if (db < 3.1 && db <= dc) {
+          promptHtml = `<kbd class="prompt-key">E</kbd> クラフト作業台を開く（クラフト・家の強化・武器カスタム）`;
+        } else if (dc < 3.1 && dc < db) {
+          promptHtml = `<kbd class="prompt-key">E</kbd> 家のチェストを開く（アイテムを出し入れ）`;
         } else {
-          promptMsg = '家の中：[E] チェスト / [Tab] 作業台・家の強化';
+          promptHtml = `家の中：左のチェスト・右の作業台に近づいて <kbd class="prompt-key">E</kbd> を押す`;
         }
       } else {
         const b = this.game.world.houseBounds;
-        if (Math.abs(p.x) < 2.2 && Math.abs(p.z - (b.hd + 1.1)) < 1.7) {
-          promptMsg = '南口から歩いて家の中に入れます（室内チェスト・作業台）';
+        if (Math.abs(p.x) < 2.2 && Math.abs(p.z - (b.hd + 1.1)) < 1.8) {
+          promptHtml = `<kbd class="prompt-key">E</kbd> 家の中へ入る（チェスト・クラフト作業台）`;
         }
       }
 
-      if (promptMsg) {
-        this.el.worldPrompt.textContent = promptMsg;
+      if (promptHtml) {
+        this.el.worldPrompt.innerHTML = promptHtml;
         this.el.worldPrompt.classList.remove('hidden');
       } else {
         this.el.worldPrompt.classList.add('hidden');
+      }
+    }
+
+    hideStationLabels() {
+      if (this.el.stationChest) this.el.stationChest.classList.add('hidden');
+      if (this.el.stationBench) this.el.stationBench.classList.add('hidden');
+    }
+
+    clearLootLabels() {
+      if (this.lootLabelMap) {
+        for (const entry of this.lootLabelMap.values()) {
+          if (entry.el && entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
+        }
+        this.lootLabelMap.clear();
+      }
+      if (this.el.lootLabels) this.el.lootLabels.innerHTML = '';
+    }
+
+    updateLootLabels() {
+      const wrap = this.el.lootLabels;
+      if (!wrap) return;
+      const drops = this.game.drops || [];
+      const p = this.game.player;
+      const cam = this.game.world && this.game.world.camera;
+      if (!cam) return;
+
+      // 1) Remove stale labels for drops that were picked up or cleared
+      const activeIds = new Set();
+      for (let i = 0; i < drops.length; i++) activeIds.add(drops[i].id);
+      for (const [id, entry] of this.lootLabelMap.entries()) {
+        if (!activeIds.has(id)) {
+          if (entry.el && entry.el.parentNode) entry.el.parentNode.removeChild(entry.el);
+          this.lootLabelMap.delete(id);
+        }
+      }
+
+      if (drops.length === 0) return;
+
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const tmpV = new THREE.Vector3();
+      const visible = [];
+
+      // 2) Project each drop into screen space
+      for (let i = 0; i < drops.length; i++) {
+        const d = drops[i];
+        const def = G.ITEMS[d.itemId];
+        if (!def) continue;
+
+        let entry = this.lootLabelMap.get(d.id);
+        if (!entry) {
+          const el = document.createElement('div');
+          const isGear =
+            def.category === 'weapon' ||
+            def.category === 'tool' ||
+            def.category === 'armor' ||
+            def.category === 'attachment';
+          let cls = 'loot-tag';
+          if (isGear) cls += ' cat-gear';
+          else if (def.category === 'ammo') cls += ' cat-ammo';
+          else if (def.category === 'consumable') cls += ' cat-consumable';
+          if (def.rarity === 'legendary') cls += ' rarity-legendary';
+          else if (def.rarity === 'epic') cls += ' rarity-epic';
+          else if (def.rarity === 'rare') cls += ' rarity-rare';
+
+          el.className = cls;
+          el.style.setProperty('--loot-accent', def.color || '#9aa6b2');
+          const star =
+            def.rarity === 'legendary' ? '★★ ' : def.rarity === 'epic' ? '★ ' : '';
+          const cntHtml = def.stackable ? `<span class="loot-cnt">×${d.count}</span>` : '';
+          el.innerHTML = `<span class="loot-fkey">F</span><span class="loot-ico">${G.getItemIconSVG(d.itemId)}</span><span class="loot-name">${star}${def.name}</span>${cntHtml}`;
+          wrap.appendChild(el);
+          entry = { el, count: d.count, baseCls: cls };
+          this.lootLabelMap.set(d.id, entry);
+        } else if (entry.count !== d.count && def.stackable) {
+          entry.count = d.count;
+          const cntEl = entry.el.querySelector('.loot-cnt');
+          if (cntEl) cntEl.textContent = '×' + d.count;
+        }
+
+        const dist = Math.hypot(d.x - p.x, d.z - p.z);
+        if (dist > 28) {
+          entry.el.style.display = 'none';
+          continue;
+        }
+
+        tmpV.set(d.x, 1.02, d.z).project(cam);
+        if (tmpV.z > 1) {
+          entry.el.style.display = 'none';
+          continue;
+        }
+        const sx = (tmpV.x * 0.5 + 0.5) * w;
+        const sy = (-tmpV.y * 0.5 + 0.5) * h;
+        if (sx < -80 || sx > w + 80 || sy < -40 || sy > h + 40) {
+          entry.el.style.display = 'none';
+          continue;
+        }
+
+        const prio =
+          def.rarity === 'legendary'
+            ? 3
+            : def.rarity === 'epic'
+              ? 2
+              : def.category === 'weapon' || def.category === 'armor' || def.category === 'tool'
+                ? 1
+                : 0;
+        visible.push({ entry, sx, sy, dist, prio });
+      }
+
+      // 3) Sort nearest & highest-rarity first, then nudge overlapping labels upward cleanly!
+      visible.sort((a, b) => (b.prio !== a.prio ? b.prio - a.prio : a.dist - b.dist));
+      const placed = [];
+      for (let i = 0; i < visible.length; i++) {
+        const item = visible[i];
+        let x = item.sx;
+        let y = item.sy;
+        for (let iter = 0; iter < 5; iter++) {
+          let hit = false;
+          for (let j = 0; j < placed.length; j++) {
+            if (Math.abs(x - placed[j].x) < 98 && Math.abs(y - placed[j].y) < 25) {
+              y -= 26;
+              hit = true;
+              break;
+            }
+          }
+          if (!hit) break;
+        }
+        placed.push({ x, y });
+        const el = item.entry.el;
+        el.style.display = 'inline-flex';
+        el.style.left = Math.round(x) + 'px';
+        el.style.top = Math.round(y) + 'px';
+        el.classList.toggle('near', item.dist <= 2.6);
+        el.classList.toggle('far', item.dist > 15);
+      }
+    }
+
+    updateStationLabels() {
+      const chestEl = this.el.stationChest;
+      const benchEl = this.el.stationBench;
+      if (!chestEl || !benchEl) return;
+
+      const p = this.game.player;
+      const w = this.game.world;
+      const showStations = p.insideHouse || w.houseFade > 0.35;
+      if (!showStations) {
+        this.hideStationLabels();
+        return;
+      }
+
+      const cp = w.getChestWorldPos();
+      const bp = w.getBenchWorldPos();
+      const dc = Math.hypot(p.x - cp.x, p.z - cp.z);
+      const db = Math.hypot(p.x - bp.x, p.z - bp.z);
+      const nearBench = p.insideHouse && db < 3.1 && db <= dc;
+      const nearChest = p.insideHouse && dc < 3.1 && dc < db;
+
+      const projectToScreen = (pos, yOffset) => {
+        const v = new THREE.Vector3(pos.x, yOffset, pos.z);
+        v.project(w.camera);
+        if (v.z > 1) return null;
+        return {
+          x: (v.x * 0.5 + 0.5) * window.innerWidth,
+          y: (-v.y * 0.5 + 0.5) * window.innerHeight,
+        };
+      };
+
+      const cs = projectToScreen(cp, 1.75);
+      if (cs) {
+        chestEl.classList.remove('hidden');
+        chestEl.classList.toggle('active-prompt', nearChest);
+        chestEl.style.left = cs.x + 'px';
+        chestEl.style.top = cs.y + 'px';
+        chestEl.innerHTML = nearChest
+          ? `<span class="key-badge">E</span><span class="station-main">チェストを開く</span>`
+          : `<span class="station-sub">チェスト</span><span class="key-hint-mini">[E]</span>`;
+      } else {
+        chestEl.classList.add('hidden');
+      }
+
+      const bs = projectToScreen(bp, 1.95);
+      if (bs) {
+        benchEl.classList.remove('hidden');
+        benchEl.classList.toggle('active-prompt', nearBench);
+        benchEl.style.left = bs.x + 'px';
+        benchEl.style.top = bs.y + 'px';
+        benchEl.innerHTML = nearBench
+          ? `<span class="key-badge">E</span><span class="station-main">クラフト作業台を開く</span>`
+          : `<span class="station-sub">クラフト作業台</span><span class="key-hint-mini">[E]</span>`;
+      } else {
+        benchEl.classList.add('hidden');
       }
     }
 
@@ -512,10 +1004,11 @@ window.Game = window.Game || {};
     openModal(type) {
       this.el.modal.classList.remove('hidden');
       this.el.reticle.classList.add('hidden');
+      this.hideStationLabels();
       document.body.classList.remove('playing-cursor');
 
       if (type === 'chest') this.activeTab = 'chest';
-      else if (type === 'workbench') this.activeTab = 'house';
+      else if (type === 'workbench') this.activeTab = 'craft';
       else this.activeTab = 'inventory';
 
       this.switchTab(this.activeTab);
@@ -611,14 +1104,16 @@ window.Game = window.Game || {};
         lbl.textContent = def.name;
         slotEl.appendChild(lbl);
 
-        // Count or ammo indicator
+        // Count or ammo or upgrade level indicator
         const cnt = document.createElement('span');
         cnt.className = 'slot-count';
         if (def.weaponType === 'gun') {
           const st = this.game.inv.getWeaponStats(item);
-          cnt.textContent = `${item.ammo}/${st.magSize}`;
+          cnt.textContent = item.upgradeLv > 1 ? `Lv.${item.upgradeLv}` : `${item.ammo}/${st.magSize}`;
         } else if (def.stackable) {
           cnt.textContent = item.count;
+        } else if (item.upgradeLv && item.upgradeLv > 1) {
+          cnt.textContent = `Lv.${item.upgradeLv}`;
         } else {
           cnt.textContent = '';
         }
@@ -821,14 +1316,22 @@ window.Game = window.Game || {};
           costHtml += `<span class="cost-chip ${ok}">${G.ITEMS[mid].name} ${have}/${qty}</span>`;
         }
 
+        const titleSuffix = rec.autoPerimeter
+          ? '（家周囲に自動設置）'
+          : rec.count > 1
+            ? ' ×' + rec.count
+            : '';
+        const btnLabel = rec.autoPerimeter ? '周囲に設置' : '作成';
+
+        const rarityCls = def.rarity ? ' rarity-' + def.rarity : '';
         row.innerHTML = `
           <div class="craft-icon">${G.getItemIconSVG(rec.result)}</div>
           <div class="craft-info">
-            <div class="craft-name">${def.name}${rec.count > 1 ? ' ×' + rec.count : ''}</div>
+            <div class="craft-name${rarityCls}">${def.name}${titleSuffix}</div>
             <div class="craft-desc">${def.desc}</div>
             <div class="craft-costs">${costHtml}</div>
           </div>
-          <button class="voxel-btn voxel-btn-mini ${canCraft ? 'voxel-btn-green' : ''}" ${canCraft ? '' : 'disabled'}>作成</button>
+          <button class="voxel-btn voxel-btn-mini ${canCraft ? 'voxel-btn-green' : ''}" ${canCraft ? '' : 'disabled'}>${btnLabel}</button>
         `;
 
         row.querySelector('button').addEventListener('click', () => {
@@ -837,6 +1340,17 @@ window.Game = window.Game || {};
 
         this.el.craftList.appendChild(row);
       });
+    }
+
+    renderCostChips(costObj, includeChest) {
+      if (!costObj) return '';
+      let html = '';
+      for (const [mid, qty] of Object.entries(costObj)) {
+        const have = this.game.inv.countItem(mid, includeChest);
+        const ok = have >= qty ? 'ok' : 'ng';
+        html += `<span class="cost-chip ${ok}">${G.ITEMS[mid].name} ${have.toLocaleString()}/${qty.toLocaleString()}</span>`;
+      }
+      return html;
     }
 
     renderHousePane() {
@@ -849,85 +1363,151 @@ window.Game = window.Game || {};
 
       let html = `
         <div class="house-stat-card">
-          <h4>現在：Lv.${cur.level}「${cur.name}」</h4>
+          <h4>拠点：Lv.${cur.level} / 100「${cur.name}」</h4>
+          <p style="margin:0 0 8px;font-size:11px;color:#cfd8e3;">${cur.desc}</p>
           <div class="house-stat-grid">
-            <div><span>現在の耐久</span><strong>${Math.ceil(h.hp)} / ${h.maxHp}</strong></div>
-            <div><span>家のサイズ</span><strong>${cur.width.toFixed(1)}m × ${cur.depth.toFixed(1)}m</strong></div>
+            <div><span>現在の耐久</span><strong>${Math.ceil(h.hp).toLocaleString()} / ${h.maxHp.toLocaleString()}</strong></div>
+            <div><span>拠点サイズ</span><strong>${cur.width.toFixed(1)}m × ${cur.depth.toFixed(1)}m</strong></div>
             <div><span>チェスト容量</span><strong>${cur.chestSlots} マス</strong></div>
-            <div><span>拠点ライト</span><strong>${cur.lightCount} 基</strong></div>
+            <div><span>照明ポール</span><strong>${cur.lightCount} 基</strong></div>
           </div>
           <div class="house-actions-row">
-            <button id="btn-repair-house" class="voxel-btn voxel-btn-green" ${canRepair ? '' : 'disabled'}>
-              家を修理（耐久+25% / 木材4・石材2）
+            <button id="btn-repair-house" class="voxel-btn voxel-btn-mini voxel-btn-green" ${canRepair ? '' : 'disabled'}>
+              拠点を修理（+25% / 木4・石2）
             </button>
           </div>
-        </div>
       `;
 
       if (next) {
         const canUp = this.game.inv.hasMaterials(next.cost, includeChest);
-        let costHtml = '';
-        for (const [mid, qty] of Object.entries(next.cost)) {
-          const have = this.game.inv.countItem(mid, includeChest);
-          const ok = have >= qty ? 'ok' : 'ng';
-          costHtml += `<span class="cost-chip ${ok}">${G.ITEMS[mid].name} ${have}/${qty}</span>`;
-        }
-
+        const costHtml = this.renderCostChips(next.cost, includeChest);
         html += `
-          <div class="house-stat-card">
-            <h4>次のレベル：Lv.${next.level}「${next.name}」</h4>
-            <p style="margin:0 0 8px;font-size:12px;color:#cfd8e3;">${next.desc}</p>
-            <div class="house-stat-grid">
-              <div><span>最大耐久</span><strong>${cur.maxHp} → ${next.maxHp}</strong></div>
-              <div><span>家のサイズ</span><strong>拡大 (${next.width.toFixed(1)}m×${next.depth.toFixed(1)}m)</strong></div>
-              <div><span>チェスト容量</span><strong>${cur.chestSlots} → ${next.chestSlots} マス</strong></div>
-              <div><span>照明ポール</span><strong>${cur.lightCount} → ${next.lightCount} 基</strong></div>
+          <div class="upgrade-subblock">
+            <div class="upgrade-next-line">
+              次：<strong>Lv.${next.level}「${next.name}」</strong>（耐久 ${next.maxHp.toLocaleString()} / チェスト ${next.chestSlots}）
             </div>
-            <div class="craft-costs" style="margin-top:10px;">${costHtml}</div>
+            <div class="craft-costs" style="margin-top:6px;">${costHtml}</div>
             <div class="house-actions-row">
-              <button id="btn-upgrade-house" class="voxel-btn voxel-btn-primary" ${canUp ? '' : 'disabled'}>
-                Lv.${next.level} にレベルアップ！
+              <button id="btn-upgrade-house" class="voxel-btn voxel-btn-mini voxel-btn-primary" ${canUp ? '' : 'disabled'}>
+                拠点を Lv.${next.level} へ強化 (+1)
+              </button>
+              <button id="btn-upgrade-house-5" class="voxel-btn voxel-btn-mini" ${canUp ? '' : 'disabled'}>
+                最大+5まとめ強化
               </button>
             </div>
           </div>
         `;
       } else {
+        html += `<div class="upgrade-subblock" style="color:#ffe382;">★ 拠点は最大 Lv.100「伝説の王城キャッスル」に到達しました！</div>`;
+      }
+      html += `</div>`;
+
+      // --- Perimeter Castle Wall Upgrade Section (Lv.1 -> Lv.100) ---
+      const wLv = this.game.wallLevel || 0;
+      const curW = wLv > 0 ? G.WALL_LEVELS[wLv - 1] : null;
+      const nextW = wLv < G.WALL_LEVELS.length ? G.WALL_LEVELS[wLv] : null;
+      const activeWallCount = this.game.world.structures.filter((s) => s.isPerimeter).length;
+
+      html += `
+        <div class="house-stat-card">
+          <h4>外周の塀・城壁：${wLv > 0 ? `Lv.${wLv} / 100「${curW.name}」` : '未設置 (Lv.0 / 100)'}</h4>
+          <div class="house-stat-grid">
+            <div><span>1基の最大耐久</span><strong>${curW ? curW.maxHp.toLocaleString() : '---'}</strong></div>
+            <div><span>現在の設置数</span><strong>${activeWallCount} 基（南口は出入口）</strong></div>
+          </div>
+      `;
+
+      if (curW) {
+        const wRepCost = {};
+        for (const [k, v] of Object.entries(curW.cost)) {
+          wRepCost[k] = Math.max(1, Math.round(v * 0.35));
+        }
+        const canRepW = this.game.inv.hasMaterials(wRepCost, includeChest);
         html += `
-          <div class="house-stat-card">
-            <h4>最大レベル到達！</h4>
-            <p style="margin:0;font-size:12px;color:#a8f0b8;">家は最大規模の最終防衛要塞まで強化されています。</p>
+          <div class="house-actions-row">
+            <button id="btn-repair-walls" class="voxel-btn voxel-btn-mini voxel-btn-green" ${canRepW ? '' : 'disabled'}>
+              外周城壁を全修復・再設置
+            </button>
           </div>
         `;
       }
+
+      if (nextW) {
+        const canUpW = this.game.inv.hasMaterials(nextW.cost, includeChest);
+        const wCostHtml = this.renderCostChips(nextW.cost, includeChest);
+        html += `
+          <div class="upgrade-subblock">
+            <div class="upgrade-next-line">
+              次：<strong>Lv.${nextW.level}「${nextW.name}」</strong>（1基耐久 ${nextW.maxHp.toLocaleString()} / 周囲自動設置）
+            </div>
+            <div class="craft-costs" style="margin-top:6px;">${wCostHtml}</div>
+            <div class="house-actions-row">
+              <button id="btn-upgrade-wall" class="voxel-btn voxel-btn-mini voxel-btn-primary" ${canUpW ? '' : 'disabled'}>
+                城壁を Lv.${nextW.level} へ強化設置 (+1)
+              </button>
+              <button id="btn-upgrade-wall-5" class="voxel-btn voxel-btn-mini" ${canUpW ? '' : 'disabled'}>
+                最大+5まとめ強化
+              </button>
+            </div>
+          </div>
+        `;
+      } else {
+        html += `<div class="upgrade-subblock" style="color:#ffe382;">★ 外周城壁は最大 Lv.100「伝説の白亜黄金城壁」に到達しました！</div>`;
+      }
+      html += `</div>`;
 
       this.el.houseUpgradeContent.innerHTML = html;
 
       const btnRep = document.getElementById('btn-repair-house');
       if (btnRep) btnRep.addEventListener('click', () => this.game.repairHouse());
       const btnUp = document.getElementById('btn-upgrade-house');
-      if (btnUp) btnUp.addEventListener('click', () => this.game.upgradeHouse());
+      if (btnUp) btnUp.addEventListener('click', () => this.game.upgradeHouse(1));
+      const btnUp5 = document.getElementById('btn-upgrade-house-5');
+      if (btnUp5) btnUp5.addEventListener('click', () => this.game.upgradeHouse(5));
+
+      const btnRepW = document.getElementById('btn-repair-walls');
+      if (btnRepW) btnRepW.addEventListener('click', () => this.game.repairPerimeterWalls());
+      const btnUpW = document.getElementById('btn-upgrade-wall');
+      if (btnUpW) btnUpW.addEventListener('click', () => this.game.upgradeWall(1));
+      const btnUpW5 = document.getElementById('btn-upgrade-wall-5');
+      if (btnUpW5) btnUpW5.addEventListener('click', () => this.game.upgradeWall(5));
     }
 
     renderCustomPane() {
       const inv = this.game.inv;
-      // Collect all guns in hotbar & bag
-      const guns = [];
-      inv.hotbar.forEach((it, idx) => {
-        if (it && G.ITEMS[it.id].weaponType === 'gun') guns.push({ cont: 'hotbar', idx, item: it });
-      });
-      inv.bag.forEach((it, idx) => {
-        if (it && G.ITEMS[it.id].weaponType === 'gun') guns.push({ cont: 'bag', idx, item: it });
-      });
+      const includeChest = this.game.player.insideHouse;
+      const itemsToUpgrade = [];
+
+      // 1) Equipped Armor (Head & Body) first!
+      if (inv.equip.head) itemsToUpgrade.push({ cont: 'equip', idx: 'head', item: inv.equip.head, locLabel: '装備中・頭部' });
+      if (inv.equip.body) itemsToUpgrade.push({ cont: 'equip', idx: 'body', item: inv.equip.body, locLabel: '装備中・胴体' });
+
+      // 2) Weapons, Tools & Armor in Hotbar and Bag
+      const collect = (contName, arr) => {
+        arr.forEach((it, idx) => {
+          if (!it) return;
+          const d = G.ITEMS[it.id];
+          if (d && (d.category === 'weapon' || d.category === 'tool' || d.category === 'armor')) {
+            itemsToUpgrade.push({
+              cont: contName,
+              idx,
+              item: it,
+              locLabel: contName === 'hotbar' ? `スロット ${idx + 1}` : 'バッグ',
+            });
+          }
+        });
+      };
+      collect('hotbar', inv.hotbar);
+      collect('bag', inv.bag);
 
       this.el.customWeaponContent.innerHTML = '';
 
-      if (guns.length === 0) {
+      if (itemsToUpgrade.length === 0) {
         this.el.customWeaponContent.innerHTML =
-          '<div class="locked-banner">インベントリに銃がありません。</div>';
+          '<div class="locked-banner">強化できる武器・防具・ツールがありません。</div>';
         return;
       }
 
-      // Find available attachments in player inventory
       const findAttachmentSlot = (slotKey) => {
         for (const cont of ['bag', 'hotbar']) {
           const arr = inv.getContainer(cont);
@@ -941,63 +1521,101 @@ window.Game = window.Game || {};
         return null;
       };
 
-      guns.forEach(({ cont, idx, item }) => {
+      itemsToUpgrade.forEach(({ cont, idx, item, locLabel }) => {
         const def = G.ITEMS[item.id];
-        const st = inv.getWeaponStats(item);
+        const lv = item.upgradeLv || 1;
+        const upCost = G.getEquipmentUpgradeCost(item.id, lv);
+        const canUp = upCost && inv.hasMaterials(upCost, includeChest);
+
+        let statsLine = '';
+        if (def.weaponType === 'gun') {
+          const st = inv.getWeaponStats(item);
+          statsLine = `威力:${st.damage.toLocaleString()} / 装弾:${st.magSize} / 射程:${st.range}m / 貫通:${st.pierce}`;
+        } else if (def.weaponType === 'melee') {
+          const mst = inv.getMeleeStats(item);
+          statsLine = `攻撃:${mst.damage.toLocaleString()} / 伐採:${mst.woodPower} / 採掘:${mst.stonePower} / 採取倍率:x${mst.yieldMult}`;
+        } else if (def.category === 'armor') {
+          const ast = inv.getArmorStats(item);
+          statsLine = `ダメージ軽減:${Math.round(ast.defense * 100)}% / 感染耐性:+${Math.round(ast.infectionResist * 100)}% / 最大HP:+${ast.hpBonus.toLocaleString()}`;
+        }
+
         const card = document.createElement('div');
         card.className = 'custom-gun-card';
+
+        let upHtml = '';
+        if (upCost) {
+          upHtml = `
+            <div class="equip-upgrade-bar">
+              <div class="craft-costs">${this.renderCostChips(upCost, includeChest)}</div>
+              <div class="equip-upgrade-btns">
+                <button class="voxel-btn voxel-btn-mini ${canUp ? 'voxel-btn-primary' : ''} btn-eq-up1" ${canUp ? '' : 'disabled'}>強化 +1</button>
+                <button class="voxel-btn voxel-btn-mini btn-eq-up5" ${canUp ? '' : 'disabled'}>+5</button>
+              </div>
+            </div>
+          `;
+        } else {
+          upHtml = `<div class="equip-upgrade-bar" style="color:#ffe382;font-size:11px;">★ 最大 Lv.100 到達！</div>`;
+        }
 
         card.innerHTML = `
           <div class="custom-gun-head">
             <div class="craft-icon">${G.getItemIconSVG(item.id)}</div>
-            <div>
-              <div class="craft-name">${def.name} ${cont === 'hotbar' ? `(スロット ${idx + 1})` : '(バッグ)'}</div>
-              <div class="custom-gun-stats">威力:${st.damage} / 装弾:${st.magSize} / 射程:${st.range}m / 精度:${Math.round((1 - st.spread) * 100)}%</div>
+            <div style="flex:1;min-width:0;">
+              <div class="craft-name">${def.name} <span class="lv-pill">Lv.${lv}/100</span> <span style="font-size:10px;color:#8c9aa8;">(${locLabel})</span></div>
+              <div class="custom-gun-stats">${statsLine}</div>
             </div>
           </div>
-          <div class="custom-att-grid"></div>
+          ${upHtml}
+          ${def.weaponType === 'gun' ? '<div class="custom-att-grid"></div>' : ''}
         `;
 
-        const grid = card.querySelector('.custom-att-grid');
-        ['optic', 'light', 'mag', 'muzzle'].forEach((slotKey) => {
-          const equippedId = item.attachments ? item.attachments[slotKey] : null;
-          const avail = findAttachmentSlot(slotKey);
-          const cell = document.createElement('div');
-          cell.className = 'custom-att-slot' + (equippedId ? ' filled' : '');
+        const btn1 = card.querySelector('.btn-eq-up1');
+        if (btn1) btn1.addEventListener('click', () => this.game.upgradeEquipmentSlot(cont, idx, 1));
+        const btn5 = card.querySelector('.btn-eq-up5');
+        if (btn5) btn5.addEventListener('click', () => this.game.upgradeEquipmentSlot(cont, idx, 5));
 
-          if (equippedId) {
-            cell.innerHTML = `
-              <span><strong>${ATT_SLOT_NAMES[slotKey]}:</strong> ${G.ITEMS[equippedId].name}</span>
-              <button class="voxel-btn voxel-btn-mini">外す</button>
-            `;
-            cell.querySelector('button').addEventListener('click', () => {
-              if (inv.detachFromWeapon(cont, idx, slotKey)) {
-                G.sound.playPickup();
-                this.game.syncPlayerVisuals();
-                this.renderAll();
-              } else {
-                this.pushNotice('インベントリに空きがありません', 'warn');
-              }
-            });
-          } else {
-            cell.innerHTML = `
-              <span style="color:#8c9aa8;"><strong>${ATT_SLOT_NAMES[slotKey]}:</strong> なし</span>
-              <button class="voxel-btn voxel-btn-mini ${avail ? 'voxel-btn-green' : ''}" ${avail ? '' : 'disabled'}>
-                ${avail ? '装着' : '未所持'}
-              </button>
-            `;
-            if (avail) {
+        if (def.weaponType === 'gun') {
+          const grid = card.querySelector('.custom-att-grid');
+          ['optic', 'light', 'mag', 'muzzle'].forEach((slotKey) => {
+            const equippedId = item.attachments ? item.attachments[slotKey] : null;
+            const avail = findAttachmentSlot(slotKey);
+            const cell = document.createElement('div');
+            cell.className = 'custom-att-slot' + (equippedId ? ' filled' : '');
+
+            if (equippedId) {
+              cell.innerHTML = `
+                <span><strong>${ATT_SLOT_NAMES[slotKey]}:</strong> ${G.ITEMS[equippedId].name}</span>
+                <button class="voxel-btn voxel-btn-mini">外す</button>
+              `;
               cell.querySelector('button').addEventListener('click', () => {
-                if (inv.attachToWeapon(avail.cont, avail.idx, cont, idx)) {
-                  G.sound.playBuild();
+                if (inv.detachFromWeapon(cont, idx, slotKey)) {
+                  G.sound.playPickup();
                   this.game.syncPlayerVisuals();
                   this.renderAll();
+                } else {
+                  this.pushNotice('インベントリに空きがありません', 'warn');
                 }
               });
+            } else {
+              cell.innerHTML = `
+                <span style="color:#8c9aa8;"><strong>${ATT_SLOT_NAMES[slotKey]}:</strong> なし</span>
+                <button class="voxel-btn voxel-btn-mini ${avail ? 'voxel-btn-green' : ''}" ${avail ? '' : 'disabled'}>
+                  ${avail ? '装着' : '未所持'}
+                </button>
+              `;
+              if (avail) {
+                cell.querySelector('button').addEventListener('click', () => {
+                  if (inv.attachToWeapon(avail.cont, avail.idx, cont, idx)) {
+                    G.sound.playBuild();
+                    this.game.syncPlayerVisuals();
+                    this.renderAll();
+                  }
+                });
+              }
             }
-          }
-          grid.appendChild(cell);
-        });
+            grid.appendChild(cell);
+          });
+        }
 
         this.el.customWeaponContent.appendChild(card);
       });
@@ -1029,23 +1647,30 @@ window.Game = window.Game || {};
       let statsHtml = '';
       if (def.weaponType === 'gun') {
         const st = this.game.inv.getWeaponStats(item);
-        statsHtml = `威力: ${st.damage} / 装弾: ${item.ammo}/${st.magSize} / 射程: ${st.range}m`;
+        statsHtml = `Lv.${st.level} / 威力: ${st.damage.toLocaleString()} / 装弾: ${item.ammo}/${st.magSize} / 射程: ${st.range}m`;
         const equippedAtts = Object.values(item.attachments || {})
           .filter(Boolean)
           .map((aid) => G.ITEMS[aid].name);
         if (equippedAtts.length > 0) {
           statsHtml += `<br/>装着: ${equippedAtts.join(', ')}`;
         }
-      } else if (def.category === 'tool') {
-        statsHtml = `木伐採力: ${def.woodPower} / 岩採掘力: ${def.stonePower} / 攻撃: ${def.damage}`;
+      } else if (def.weaponType === 'melee') {
+        const mst = this.game.inv.getMeleeStats(item);
+        statsHtml = `Lv.${mst.level} / 攻撃: ${mst.damage.toLocaleString()} / 伐採: ${mst.woodPower} / 採掘: ${mst.stonePower}`;
       } else if (def.category === 'buildable') {
-        statsHtml = `耐久値: ${def.maxHp}`;
+        if (def.buildType === 'turret') {
+          statsHtml = `耐久値: ${def.maxHp} / 威力: ${def.damage} / 連射: ${def.fireRate}秒 / 射程: ${def.range}m / 最大設置: ${def.maxPlaced}基（壁貫通不可）`;
+        } else {
+          statsHtml = `耐久値: ${def.maxHp}`;
+        }
       } else if (def.category === 'armor') {
-        statsHtml = `ダメージ軽減: ${Math.round(def.defense * 100)}%`;
+        const ast = this.game.inv.getArmorStats(item);
+        statsHtml = `Lv.${ast.level} / ダメージ軽減: ${Math.round(ast.defense * 100)}% / 感染耐性: +${Math.round(ast.infectionResist * 100)}% / 最大HP +${ast.hpBonus.toLocaleString()}`;
       }
 
+      const lvTitle = !def.stackable && item.upgradeLv > 1 ? ` Lv.${item.upgradeLv}` : '';
       this.el.tooltip.innerHTML = `
-        <div class="tt-title">${def.name}${def.stackable ? ' ×' + item.count : ''}</div>
+        <div class="tt-title">${def.name}${lvTitle}${def.stackable ? ' ×' + item.count : ''}</div>
         <div class="tt-cat">${CAT_LABELS[def.category] || def.category}</div>
         <div class="tt-desc">${def.desc}</div>
         ${statsHtml ? `<div class="tt-stats">${statsHtml}</div>` : ''}
