@@ -540,7 +540,22 @@ window.Game = window.Game || {};
         mesh.position.set(p.x, 0, p.z);
         mesh.rotation.y = p.rot;
         this.scene.add(mesh);
-        this.props.push({ kind: p.kind, x: p.x, z: p.z, radius: p.r, mesh });
+        if (p.kind === 'concrete') {
+          // Make stone-like concrete blocks harvestable with a pickaxe!
+          this.resources.push({
+            type: 'rock',
+            hasOre: false,
+            x: p.x,
+            z: p.z,
+            radius: p.r,
+            hp: 45,
+            maxHp: 45,
+            mesh,
+            shake: 0,
+          });
+        } else {
+          this.props.push({ kind: p.kind, x: p.x, z: p.z, radius: p.r, mesh });
+        }
       });
     }
 
