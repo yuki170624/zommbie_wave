@@ -1,19 +1,71 @@
 // ============================================================
-// VOXEL BARRACK DEFENSE - 3D Voxel Mesh Builders (Three.js)
-// Matching the crisp blocky diorama visual style of the video
+// VOXEL BARRACK DEFENSE - 3D Voxel Mesh Builders (Three.js PBR)
+// Crisp blocky voxel silhouettes enhanced with PBR roughness/metalness,
+// metallic reflections, HDR emissive glow (for Bloom), and house fade support
 // ============================================================
 window.Game = window.Game || {};
 
 (function (G) {
   'use strict';
 
+  const MAT_PRESETS = {
+    matte: { roughness: 0.84, metalness: 0.04, envMapIntensity: 0.35 },
+    wood: { roughness: 0.86, metalness: 0.04, envMapIntensity: 0.32 },
+    stone: { roughness: 0.78, metalness: 0.08, envMapIntensity: 0.42 },
+    foliage: { roughness: 0.88, metalness: 0.02, envMapIntensity: 0.28 },
+    fabric: { roughness: 0.88, metalness: 0.02, envMapIntensity: 0.32 },
+    skin: { roughness: 0.76, metalness: 0.02, envMapIntensity: 0.36 },
+    metal: { roughness: 0.22, metalness: 0.88, envMapIntensity: 1.65 },
+    darkMetal: { roughness: 0.28, metalness: 0.84, envMapIntensity: 1.45 },
+    paintedMetal: { roughness: 0.36, metalness: 0.60, envMapIntensity: 1.15 },
+    gold: { roughness: 0.18, metalness: 0.94, envMapIntensity: 1.85 },
+    glass: { roughness: 0.08, metalness: 0.92, envMapIntensity: 1.95 },
+    glow: { roughness: 0.2, metalness: 0.05, envMapIntensity: 0.5 },
+  };
+
   const matCache = {};
   function getMat(color, opts) {
-    const key = color + '_' + (opts ? JSON.stringify(opts) : '');
+    const o = opts || {};
+    const presetName = o.preset || 'matte';
+    const preset = MAT_PRESETS[presetName] || MAT_PRESETS.matte;
+    const unique = !!o.unique;
+
+    const params = Object.assign({ color: color }, preset);
+    if (presetName === 'glow') {
+      params.emissive = new THREE.Color(o.emissive !== undefined ? o.emissive : color);
+      params.emissiveIntensity = o.emissiveIntensity !== undefined ? o.emissiveIntensity : 2.1;
+    }
+    if (o.roughness !== undefined) params.roughness = o.roughness;
+    if (o.metalness !== undefined) params.metalness = o.metalness;
+    if (o.envMapIntensity !== undefined) params.envMapIntensity = o.envMapIntensity;
+    if (o.emissive !== undefined) params.emissive = new THREE.Color(o.emissive);
+    if (o.emissiveIntensity !== undefined) params.emissiveIntensity = o.emissiveIntensity;
+    if (o.transparent !== undefined) params.transparent = o.transparent;
+    if (o.opacity !== undefined) params.opacity = o.opacity;
+
+    if (unique) {
+      return new THREE.MeshStandardMaterial(params);
+    }
+
+    const key =
+      color +
+      '_' +
+      presetName +
+      '_' +
+      (o.roughness ?? '') +
+      '_' +
+      (o.metalness ?? '') +
+      '_' +
+      (o.emissive ?? '') +
+      '_' +
+      (o.emissiveIntensity ?? '') +
+      '_' +
+      (o.transparent ? 't' : 'o') +
+      '_' +
+      (o.opacity ?? '');
+
     if (matCache[key]) return matCache[key];
-    const m = new THREE.MeshLambertMaterial(
-      Object.assign({ color: color }, opts || {})
-    );
+    const m = new THREE.MeshStandardMaterial(params);
     matCache[key] = m;
     return m;
   }
@@ -31,63 +83,463 @@ window.Game = window.Game || {};
     return mesh;
   }
 
-  // --- Pixel-grid ground texture matching the video's checkered dark grass + cross dirt road ---
+  // --- AAA Multi-Texture Height-Blended PBR Terrain (Seamless 512px Soil & Grass Tiled x26 + Normal Maps + World Splat) ---
+  // Effective ~13K resolution detail with physical normal-mapped lighting & shadows so ground blends seamlessly with realistic lighting!
   function createGroundMesh(worldSize) {
-    const tiles = 96;
-    const canvas = document.createElement('canvas');
-    canvas.width = tiles * 8;
-    canvas.height = tiles * 8;
-    const ctx = canvas.getContext('2d');
-    const cell = 8;
-
-    // Seeded pseudo-random for deterministic nice pattern
-    let seed = 1337;
-    function rand() {
-      seed = (seed * 16807) % 2147483647;
-      return (seed - 1) / 2147483646;
+    function hash2(ix, iy) {
+      let n = (ix * 374761393 + iy * 668265263) ^ 4242;
+      n = (n ^ (n >> 13)) * 1274126177;
+      return ((n ^ (n >> 16)) >>> 0) / 4294967295;
     }
 
-    const grassColors = ['#243b1f', '#284222', '#1f341b', '#2d4926', '#21381d'];
-    const dirtColors = ['#5c432b', '#523b25', '#644a31', '#4a3521'];
+    function wrapNoise(x, y, period) {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const x0 = ((ix % period) + period) % period;
+      const y0 = ((iy % period) + period) % period;
+      const x1 = (x0 + 1) % period;
+      const y1 = (y0 + 1) % period;
+      const a = hash2(x0, y0);
+      const b = hash2(x1, y0);
+      const c = hash2(x0, y1);
+      const d = hash2(x1, y1);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    }
 
-    for (let gy = 0; gy < tiles; gy++) {
-      for (let gx = 0; gx < tiles; gx++) {
-        const nx = (gx + 0.5) / tiles - 0.5;
-        const ny = (gy + 0.5) / tiles - 0.5;
-        const distCenter = Math.hypot(nx * worldSize, ny * worldSize);
-        const onRoadX = Math.abs(ny * worldSize) < 2.9 + (rand() - 0.5) * 1.4;
-        const onRoadZ = Math.abs(nx * worldSize) < 2.9 + (rand() - 0.5) * 1.4;
-        const inYard = distCenter < 11.2 + (rand() - 0.5) * 2.0;
+    function wrapFbm(u, v, basePeriod, octaves) {
+      let val = 0;
+      let amp = 0.5;
+      let p = basePeriod;
+      let norm = 0;
+      for (let i = 0; i < octaves; i++) {
+        val += wrapNoise(u * p, v * p, p) * amp;
+        norm += amp;
+        amp *= 0.5;
+        p *= 2;
+      }
+      return val / norm;
+    }
 
-        let col;
-        if (inYard || onRoadX || onRoadZ) {
-          // Slight ragged edge blending grass into dirt
-          if (!inYard && rand() < 0.16) {
-            col = grassColors[Math.floor(rand() * grassColors.length)];
-          } else {
-            col = dirtColors[Math.floor(rand() * dirtColors.length)];
-          }
-        } else {
-          col = grassColors[Math.floor(rand() * grassColors.length)];
+    function valueNoise(x, y) {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash2(ix, iy);
+      const b = hash2(ix + 1, iy);
+      const c = hash2(ix, iy + 1);
+      const d = hash2(ix + 1, iy + 1);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    }
+
+    function fbm(x, y, octaves) {
+      let val = 0;
+      let amp = 0.5;
+      let freq = 1.0;
+      let norm = 0;
+      for (let i = 0; i < octaves; i++) {
+        val += valueNoise(x * freq, y * freq) * amp;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.02;
+      }
+      return val / norm;
+    }
+
+    function smoothstep(edge0, edge1, x) {
+      const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+      return t * t * (3 - 2 * t);
+    }
+
+    function buildNormalFromHeight(heightArr, size, strength) {
+      const nCanvas = document.createElement('canvas');
+      nCanvas.width = size;
+      nCanvas.height = size;
+      const nCtx = nCanvas.getContext('2d');
+      const nImg = nCtx.createImageData(size, size);
+      const nd = nImg.data;
+      const mask = size - 1;
+
+      for (let y = 0; y < size; y++) {
+        const ym = (y - 1) & mask;
+        const yp = (y + 1) & mask;
+        for (let x = 0; x < size; x++) {
+          const xm = (x - 1) & mask;
+          const xp = (x + 1) & mask;
+          const tl = heightArr[ym * size + xm];
+          const t = heightArr[ym * size + x];
+          const tr = heightArr[ym * size + xp];
+          const l = heightArr[y * size + xm];
+          const r = heightArr[y * size + xp];
+          const bl = heightArr[yp * size + xm];
+          const b = heightArr[yp * size + x];
+          const br = heightArr[yp * size + xp];
+
+          const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+          const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+          const invLen = 1.0 / Math.hypot(dX, dY, 1.0);
+          const nx = -dX * invLen;
+          const ny = -dY * invLen;
+          const nz = invLen;
+
+          const idx = (y * size + x) * 4;
+          nd[idx] = Math.max(0, Math.min(255, ((nx * 0.5 + 0.5) * 255) | 0));
+          nd[idx + 1] = Math.max(0, Math.min(255, ((ny * 0.5 + 0.5) * 255) | 0));
+          nd[idx + 2] = Math.max(0, Math.min(255, ((nz * 0.5 + 0.5) * 255) | 0));
+          nd[idx + 3] = 255;
         }
-        ctx.fillStyle = col;
-        ctx.fillRect(gx * cell, gy * cell, cell, cell);
+      }
+      nCtx.putImageData(nImg, 0, 0);
+      const tex = new THREE.CanvasTexture(nCanvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = 16;
+      return tex;
+    }
+
+    // ------------------------------------------------------------
+    // 1) Seamless 512x512 Realistic Soil & Gravel Albedo + Height + Normal
+    // ------------------------------------------------------------
+    const TSIZE = 512;
+    const dirtCanvas = document.createElement('canvas');
+    dirtCanvas.width = TSIZE;
+    dirtCanvas.height = TSIZE;
+    const dirtCtx = dirtCanvas.getContext('2d');
+    const dirtImg = dirtCtx.createImageData(TSIZE, TSIZE);
+    const dd = dirtImg.data;
+    const dirtH = new Float32Array(TSIZE * TSIZE);
+
+    for (let y = 0; y < TSIZE; y++) {
+      const v = y / TSIZE;
+      for (let x = 0; x < TSIZE; x++) {
+        const u = x / TSIZE;
+        const n1 = wrapFbm(u, v, 8, 4);
+        const n2 = wrapFbm(u + 0.37, v + 0.71, 32, 3);
+        const fine = hash2(x, y) - 0.5;
+
+        const h = n1 * 0.55 + n2 * 0.35 + (fine + 0.5) * 0.1;
+        dirtH[y * TSIZE + x] = h;
+
+        const r = 74 + n1 * 42 + (n2 - 0.5) * 24 + fine * 10;
+        const g = 55 + n1 * 32 + (n2 - 0.5) * 18 + fine * 8;
+        const b = 38 + n1 * 21 + (n2 - 0.5) * 13 + fine * 6;
+
+        const idx = (y * TSIZE + x) * 4;
+        dd[idx] = Math.max(0, Math.min(255, r | 0));
+        dd[idx + 1] = Math.max(0, Math.min(255, g | 0));
+        dd[idx + 2] = Math.max(0, Math.min(255, b | 0));
+        dd[idx + 3] = Math.max(0, Math.min(255, (h * 255) | 0)); // Alpha stores height for height-blending!
+      }
+    }
+    dirtCtx.putImageData(dirtImg, 0, 0);
+
+    // Draw subtle wrapped organic soil pebbles & clumps directly onto dirt & height
+    let pSeed = 918273;
+    const pRand = () => {
+      pSeed = (pSeed * 16807) % 2147483647;
+      return (pSeed - 1) / 2147483646;
+    };
+    for (let i = 0; i < 240; i++) {
+      const cx = pRand() * TSIZE;
+      const cy = pRand() * TSIZE;
+      const rx = 1.6 + pRand() * 3.8;
+      const ry = 1.2 + pRand() * 2.8;
+      const ang = pRand() * Math.PI;
+      const shade = Math.floor(82 + pRand() * 44);
+      const isWarm = pRand() < 0.65;
+      const col = isWarm
+        ? `rgba(${shade + 12}, ${shade - 4}, ${shade - 18}, 0.55)`
+        : `rgba(${shade}, ${shade + 2}, ${shade + 4}, 0.45)`;
+
+      // Wrap across tile edges for 100% seamless tiling
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oy = -1; oy <= 1; oy++) {
+          const px = cx + ox * TSIZE;
+          const py = cy + oy * TSIZE;
+          if (px < -10 || px > TSIZE + 10 || py < -10 || py > TSIZE + 10) continue;
+          dirtCtx.save();
+          dirtCtx.translate(px, py);
+          dirtCtx.rotate(ang);
+          dirtCtx.fillStyle = col;
+          dirtCtx.beginPath();
+          dirtCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+          dirtCtx.fill();
+          dirtCtx.restore();
+        }
+      }
+      // Stamp pebble elevation into dirtH
+      const ir = Math.ceil(Math.max(rx, ry));
+      for (let dy = -ir; dy <= ir; dy++) {
+        for (let dx = -ir; dx <= ir; dx++) {
+          const dist = Math.hypot(dx / rx, dy / ry);
+          if (dist < 1.0) {
+            const wx = ((Math.floor(cx + dx) % TSIZE) + TSIZE) % TSIZE;
+            const wy = ((Math.floor(cy + dy) % TSIZE) + TSIZE) % TSIZE;
+            dirtH[wy * TSIZE + wx] = Math.min(1.0, dirtH[wy * TSIZE + wx] + (1 - dist * dist) * 0.28);
+          }
+        }
       }
     }
 
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.NearestFilter;
+    const dirtColTex = new THREE.CanvasTexture(dirtCanvas);
+    dirtColTex.wrapS = THREE.RepeatWrapping;
+    dirtColTex.wrapT = THREE.RepeatWrapping;
+    dirtColTex.anisotropy = 16;
+    const dirtNormTex = buildNormalFromHeight(dirtH, TSIZE, 2.8);
 
+    // ------------------------------------------------------------
+    // 2) Seamless 512x512 Realistic Grass Turf (Layered Blades + Height + Normal)
+    // ------------------------------------------------------------
+    const grassCanvas = document.createElement('canvas');
+    grassCanvas.width = TSIZE;
+    grassCanvas.height = TSIZE;
+    const grassCtx = grassCanvas.getContext('2d');
+    const grassImg = grassCtx.createImageData(TSIZE, TSIZE);
+    const gd = grassImg.data;
+    const grassH = new Float32Array(TSIZE * TSIZE);
+
+    // Dark rich mossy soil base beneath grass blades
+    for (let y = 0; y < TSIZE; y++) {
+      const v = y / TSIZE;
+      for (let x = 0; x < TSIZE; x++) {
+        const u = x / TSIZE;
+        const n1 = wrapFbm(u + 0.19, v + 0.43, 8, 4);
+        const n2 = wrapFbm(u + 0.61, v + 0.13, 24, 3);
+        grassH[y * TSIZE + x] = 0.28 + n1 * 0.25 + n2 * 0.14;
+
+        const idx = (y * TSIZE + x) * 4;
+        gd[idx] = Math.max(0, Math.min(255, (28 + n1 * 22 + (n2 - 0.5) * 14) | 0));
+        gd[idx + 1] = Math.max(0, Math.min(255, (48 + n1 * 32 + (n2 - 0.5) * 18) | 0));
+        gd[idx + 2] = Math.max(0, Math.min(255, (22 + n1 * 14 + (n2 - 0.5) * 10) | 0));
+        gd[idx + 3] = 255;
+      }
+    }
+    grassCtx.putImageData(grassImg, 0, 0);
+
+    // Paint thousands of wrapped micro grass blades (layered dark -> mid -> sunlit tips)
+    const grassHCanvas = document.createElement('canvas');
+    grassHCanvas.width = TSIZE;
+    grassHCanvas.height = TSIZE;
+    const ghCtx = grassHCanvas.getContext('2d');
+    ghCtx.fillStyle = '#5a5a5a';
+    ghCtx.fillRect(0, 0, TSIZE, TSIZE);
+
+    const bladePalette = [
+      'rgba(30, 56, 26, 0.85)',
+      'rgba(38, 68, 30, 0.85)',
+      'rgba(48, 82, 35, 0.82)',
+      'rgba(60, 94, 40, 0.78)',
+      'rgba(78, 92, 42, 0.65)', // dry olive tip
+    ];
+
+    for (let i = 0; i < 4200; i++) {
+      const cx = pRand() * TSIZE;
+      const cy = pRand() * TSIZE;
+      const len = 4.5 + pRand() * 9.5;
+      const ang = pRand() * Math.PI * 2;
+      const dx = Math.cos(ang) * len;
+      const dy = Math.sin(ang) * len;
+      const w = 1.0 + pRand() * 1.4;
+      const tier = Math.floor(Math.pow(pRand(), 0.85) * bladePalette.length);
+      const col = bladePalette[Math.min(bladePalette.length - 1, tier)];
+      const hShade = Math.floor(110 + tier * 32);
+      const hCol = `rgba(${hShade},${hShade},${hShade},0.75)`;
+
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oy = -1; oy <= 1; oy++) {
+          const px = cx + ox * TSIZE;
+          const py = cy + oy * TSIZE;
+          if (px < -14 || px > TSIZE + 14 || py < -14 || py > TSIZE + 14) continue;
+          grassCtx.strokeStyle = col;
+          grassCtx.lineWidth = w;
+          grassCtx.beginPath();
+          grassCtx.moveTo(px, py);
+          grassCtx.lineTo(px + dx, py + dy);
+          grassCtx.stroke();
+
+          ghCtx.strokeStyle = hCol;
+          ghCtx.lineWidth = w;
+          ghCtx.beginPath();
+          ghCtx.moveTo(px, py);
+          ghCtx.lineTo(px + dx, py + dy);
+          ghCtx.stroke();
+        }
+      }
+    }
+
+    // Merge blade heights into grassH & pack into grassCanvas alpha for crisp height-blending!
+    const ghData = ghCtx.getImageData(0, 0, TSIZE, TSIZE).data;
+    const finalGrassImg = grassCtx.getImageData(0, 0, TSIZE, TSIZE);
+    const fgd = finalGrassImg.data;
+    for (let i = 0; i < TSIZE * TSIZE; i++) {
+      const hVal = Math.min(1.0, grassH[i] * 0.42 + (ghData[i * 4] / 255) * 0.58);
+      grassH[i] = hVal;
+      fgd[i * 4 + 3] = Math.max(0, Math.min(255, (hVal * 255) | 0));
+    }
+    grassCtx.putImageData(finalGrassImg, 0, 0);
+
+    const grassColTex = new THREE.CanvasTexture(grassCanvas);
+    grassColTex.wrapS = THREE.RepeatWrapping;
+    grassColTex.wrapT = THREE.RepeatWrapping;
+    grassColTex.anisotropy = 16;
+    const grassNormTex = buildNormalFromHeight(grassH, TSIZE, 3.2);
+
+    // ------------------------------------------------------------
+    // 3) World-Scale 512x512 Splat Mask (R=Dirt Mask, G=Moisture/Ruts/Macro Shade, B=Biome Tint)
+    // ------------------------------------------------------------
+    const SSIZE = 512;
+    const splatCanvas = document.createElement('canvas');
+    splatCanvas.width = SSIZE;
+    splatCanvas.height = SSIZE;
+    const splatCtx = splatCanvas.getContext('2d');
+    const splatImg = splatCtx.createImageData(SSIZE, SSIZE);
+    const sd = splatImg.data;
+
+    for (let py = 0; py < SSIZE; py++) {
+      const wz = ((py + 0.5) / SSIZE - 0.5) * worldSize;
+      for (let px = 0; px < SSIZE; px++) {
+        const wx = ((px + 0.5) / SSIZE - 0.5) * worldSize;
+        const macro = fbm(wx * 0.075 + 11.3, wz * 0.075 - 7.1, 3);
+        const mid = fbm(wx * 0.24 - 4.7, wz * 0.24 + 19.2, 3);
+        const biome = fbm(wx * 0.055 + 42.1, wz * 0.055 - 23.8, 3);
+
+        const warp = (macro - 0.5) * 4.4 + (mid - 0.5) * 1.5;
+        const distCenter = Math.hypot(wx, wz);
+        const yardMask = 1.0 - smoothstep(8.8, 13.6, distCenter + warp);
+
+        const rWarpX = (macro - 0.5) * 2.2 + (mid - 0.5) * 0.8;
+        const rWarpZ = (fbm(wx * 0.08 - 22.1, wz * 0.08 + 5.4, 3) - 0.5) * 2.2 + (mid - 0.5) * 0.8;
+        const roadX = 1.0 - smoothstep(1.85, 3.9, Math.abs(wz + rWarpX));
+        const roadZ = 1.0 - smoothstep(1.85, 3.9, Math.abs(wx + rWarpZ));
+        const wildDirt = smoothstep(0.68, 0.84, macro * 0.72 + mid * 0.28) * 0.58;
+
+        let dirtMask = Math.max(yardMask, roadX, roadZ, wildDirt);
+        dirtMask = smoothstep(0.12, 0.88, dirtMask + (mid - 0.5) * 0.24);
+
+        // Tire tracks / compacted darker moisture along paths + natural ground shading variation
+        const rut =
+          (roadX * (1.0 - smoothstep(0.35, 1.25, Math.abs(Math.abs(wz + rWarpX) - 0.88))) +
+            roadZ * (1.0 - smoothstep(0.35, 1.25, Math.abs(Math.abs(wx + rWarpZ) - 0.88)))) *
+          0.35;
+        const macroShade = Math.max(0, Math.min(1, 0.35 + macro * 0.45 + rut));
+
+        const idx = (py * SSIZE + px) * 4;
+        sd[idx] = (dirtMask * 255) | 0;
+        sd[idx + 1] = (macroShade * 255) | 0;
+        sd[idx + 2] = (biome * 255) | 0;
+        sd[idx + 3] = 255;
+      }
+    }
+    splatCtx.putImageData(splatImg, 0, 0);
+
+    const splatTex = new THREE.CanvasTexture(splatCanvas);
+    splatTex.minFilter = THREE.LinearFilter;
+    splatTex.magFilter = THREE.LinearFilter;
+
+    // ------------------------------------------------------------
+    // 4) Custom PBR Terrain Material (Height-Blended Dual-Layer Normal/Albedo/Roughness)
+    // ------------------------------------------------------------
     const geo = new THREE.PlaneGeometry(worldSize, worldSize);
-    const mat = new THREE.MeshLambertMaterial({ map: tex });
+    const mat = new THREE.MeshStandardMaterial({
+      map: splatTex,
+      normalMap: dirtNormTex,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughness: 0.92,
+      metalness: 0.03,
+      envMapIntensity: 0.32,
+    });
+
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.tSplat = { value: splatTex };
+      shader.uniforms.tDirtCol = { value: dirtColTex };
+      shader.uniforms.tDirtNorm = { value: dirtNormTex };
+      shader.uniforms.tGrassCol = { value: grassColTex };
+      shader.uniforms.tGrassNorm = { value: grassNormTex };
+      shader.uniforms.uTileRepeat = { value: 26.0 };
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>
+        uniform sampler2D tSplat;
+        uniform sampler2D tDirtCol;
+        uniform sampler2D tDirtNorm;
+        uniform sampler2D tGrassCol;
+        uniform sampler2D tGrassNorm;
+        uniform float uTileRepeat;
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `
+        vec4 splatVal = texture2D(tSplat, vUv);
+        vec2 tuv1 = vUv * uTileRepeat;
+        // Rotated secondary tile scale breaks up any visible repeating pattern across the 110m map!
+        vec2 tuv2 = mat2(0.866, -0.5, 0.5, 0.866) * (vUv * (uTileRepeat * 0.43)) + vec2(0.31, 0.17);
+        float antiTile = smoothstep(0.25, 0.75, splatVal.b);
+
+        vec4 dS1 = texture2D(tDirtCol, tuv1);
+        vec4 dS2 = texture2D(tDirtCol, tuv2);
+        vec4 dirtCol = mix(dS1, dS2, antiTile * 0.42);
+
+        vec4 gS1 = texture2D(tGrassCol, tuv1);
+        vec4 gS2 = texture2D(tGrassCol, tuv2);
+        vec4 grassCol = mix(gS1, gS2, antiTile * 0.45);
+
+        // Height-based blending: grass blades organically overlap dirt edges instead of a blurry fade!
+        float dirtW = splatVal.r;
+        float grassH = grassCol.a + (1.0 - dirtW) * 1.15;
+        float dirtH  = dirtCol.a  + dirtW * 1.15;
+        float terrainBlend = smoothstep(-0.18, 0.18, dirtH - grassH);
+
+        // Macro moisture / shade & dry meadow biome variation
+        float macroLight = mix(0.82, 1.14, splatVal.g);
+        vec3 grassTinted = mix(grassCol.rgb, grassCol.rgb * vec3(1.12, 1.04, 0.84), smoothstep(0.55, 0.9, splatVal.b) * 0.55);
+        vec3 dirtTinted = dirtCol.rgb * mix(1.06, 0.84, smoothstep(0.58, 0.92, splatVal.g));
+
+        // Subtle moist dark loam right at the grass/dirt transition seam
+        float borderLoam = 4.0 * terrainBlend * (1.0 - terrainBlend);
+        vec3 finalTerrainCol = mix(grassTinted, dirtTinted, terrainBlend) * macroLight * (1.0 - borderLoam * 0.14);
+        diffuseColor.rgb *= finalTerrainCol;
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `
+        float grassRough = mix(0.95, 0.84, grassCol.a);
+        float dirtRough  = mix(0.90, 0.64, smoothstep(0.52, 0.90, splatVal.g));
+        float roughnessFactor = mix(grassRough, dirtRough, terrainBlend);
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `
+        vec3 dN1 = texture2D(tDirtNorm, tuv1).xyz * 2.0 - 1.0;
+        vec3 dN2 = texture2D(tDirtNorm, tuv2).xyz * 2.0 - 1.0;
+        vec3 gN1 = texture2D(tGrassNorm, tuv1).xyz * 2.0 - 1.0;
+        vec3 gN2 = texture2D(tGrassNorm, tuv2).xyz * 2.0 - 1.0;
+        vec3 mapN = normalize(mix(mix(gN1, gN2, antiTile * 0.35), mix(dN1, dN2, antiTile * 0.35), terrainBlend));
+        mapN.xy *= normalScale;
+        normal = perturbNormal2Arb( - vViewPosition, normal, mapN, faceDirection );
+        `
+      );
+    };
+
     const mesh = new THREE.Mesh(geo, mat);
     mesh.rotation.x = -Math.PI / 2;
     mesh.receiveShadow = true;
     return mesh;
   }
 
-  // --- Player Voxel Soldier (Green for local player, Blue for online co-op allies like video!) ---
+  // --- Player Voxel Soldier (Green for local player, Blue for online co-op allies) ---
   function createPlayerMesh(isAlly) {
     const root = new THREE.Group();
     const legCol = isAlly ? 0x264363 : 0x3b4d31;
@@ -95,41 +547,47 @@ window.Game = window.Game || {};
     const capCol = isAlly ? 0x2a5480 : 0x4c5e38;
     const brimCol = isAlly ? 0x1e3c5c : 0x3a4a2b;
 
-    // Legs
-    const legL = makeBox(0.28, 0.62, 0.28, legCol, -0.17, 0.31, 0);
-    const legR = makeBox(0.28, 0.62, 0.28, legCol, 0.17, 0.31, 0);
+    // Legs + metallic boot toe accent
+    const legL = makeBox(0.28, 0.62, 0.28, legCol, -0.17, 0.31, 0, true, { preset: 'fabric' });
+    const legR = makeBox(0.28, 0.62, 0.28, legCol, 0.17, 0.31, 0, true, { preset: 'fabric' });
     root.add(legL, legR);
 
-    // Torso
-    const torso = makeBox(0.68, 0.72, 0.38, torsoCol, 0, 0.98, 0);
-    root.add(torso);
+    // Torso + metallic belt buckle
+    const torso = makeBox(0.68, 0.72, 0.38, torsoCol, 0, 0.98, 0, true, { preset: 'fabric' });
+    const belt = makeBox(0.7, 0.1, 0.4, 0x2a2f33, 0, 0.68, 0, true, { preset: 'matte' });
+    const buckle = makeBox(0.16, 0.09, 0.06, 0xc8d2dc, 0, 0.68, 0.21, false, { preset: 'metal' });
+    root.add(torso, belt, buckle);
 
-    // Vest visual (toggled by equip.body)
-    const vestMesh = makeBox(0.76, 0.58, 0.46, 0x3c4752, 0, 1.0, 0);
-    vestMesh.visible = false;
-    root.add(vestMesh);
+    // Vest visual (toggled by equip.body) - Metallic armor plates!
+    const vestGroup = new THREE.Group();
+    vestGroup.add(makeBox(0.76, 0.58, 0.46, 0x3c4752, 0, 1.0, 0, true, { preset: 'paintedMetal' }));
+    vestGroup.add(makeBox(0.56, 0.38, 0.08, 0x677582, 0, 1.04, 0.23, false, { preset: 'metal' }));
+    vestGroup.add(makeBox(0.56, 0.38, 0.08, 0x677582, 0, 1.04, -0.23, false, { preset: 'metal' }));
+    vestGroup.visible = false;
+    root.add(vestGroup);
 
     // Head
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 1.62, 0);
-    const head = makeBox(0.52, 0.52, 0.52, 0xd8b48a, 0, 0, 0);
-    // Eyes facing +Z
-    const eyeL = makeBox(0.08, 0.08, 0.05, 0x1a1d20, -0.11, 0.04, 0.26, false);
-    const eyeR = makeBox(0.08, 0.08, 0.05, 0x1a1d20, 0.11, 0.04, 0.26, false);
-    // Hair / cap default
-    const cap = makeBox(0.56, 0.18, 0.56, capCol, 0, 0.22, 0);
-    const brim = makeBox(0.54, 0.07, 0.2, brimCol, 0, 0.16, 0.32);
+    const head = makeBox(0.52, 0.52, 0.52, 0xd8b48a, 0, 0, 0, true, { preset: 'skin' });
+    const eyeL = makeBox(0.08, 0.08, 0.05, 0x1a1d20, -0.11, 0.04, 0.26, false, { preset: 'glass' });
+    const eyeR = makeBox(0.08, 0.08, 0.05, 0x1a1d20, 0.11, 0.04, 0.26, false, { preset: 'glass' });
+    const cap = makeBox(0.56, 0.18, 0.56, capCol, 0, 0.22, 0, true, { preset: 'fabric' });
+    const brim = makeBox(0.54, 0.07, 0.2, brimCol, 0, 0.16, 0.32, true, { preset: 'fabric' });
     headGroup.add(head, eyeL, eyeR, cap, brim);
 
-    // Helmet visual (toggled by equip.head)
+    // Helmet visual (toggled by equip.head) - Painted Steel Helmet + HDR Headlamp!
     const helmetGroup = new THREE.Group();
-    helmetGroup.add(makeBox(0.62, 0.28, 0.62, 0x4c6140, 0, 0.22, 0));
-    helmetGroup.add(makeBox(0.66, 0.1, 0.66, 0x3b4d31, 0, 0.1, 0));
-    const headlamp = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.15, 0.14),
-      new THREE.MeshBasicMaterial({ color: 0xfff5a8 })
-    );
-    headlamp.position.set(0, 0.24, 0.34);
+    helmetGroup.add(makeBox(0.62, 0.28, 0.62, 0x4c6140, 0, 0.22, 0, true, { preset: 'paintedMetal' }));
+    helmetGroup.add(makeBox(0.66, 0.1, 0.66, 0x3b4d31, 0, 0.1, 0, true, { preset: 'paintedMetal' }));
+    const headlampHousing = makeBox(0.28, 0.18, 0.14, 0x333b42, 0, 0.24, 0.31, true, { preset: 'metal' });
+    const headlampBulb = makeBox(0.22, 0.12, 0.08, 0xfff5b0, 0, 0.24, 0.38, false, {
+      preset: 'glow',
+      emissive: 0xfff0a0,
+      emissiveIntensity: 3.0,
+    });
+    const headlamp = new THREE.Group();
+    headlamp.add(headlampHousing, headlampBulb);
     headlamp.visible = false;
     helmetGroup.add(headlamp);
     helmetGroup.visible = false;
@@ -137,11 +595,11 @@ window.Game = window.Game || {};
     root.add(headGroup);
 
     // Arms + Weapon mount
-    const armL = makeBox(0.24, 0.62, 0.24, torsoCol, -0.46, 1.0, 0.14);
+    const armL = makeBox(0.24, 0.62, 0.24, torsoCol, -0.46, 1.0, 0.14, true, { preset: 'fabric' });
     armL.rotation.x = -0.7;
     const armR = new THREE.Group();
     armR.position.set(0.42, 1.15, 0.05);
-    const armRMesh = makeBox(0.24, 0.6, 0.24, torsoCol, 0, -0.18, 0.2);
+    const armRMesh = makeBox(0.24, 0.6, 0.24, torsoCol, 0, -0.18, 0.2, true, { preset: 'fabric' });
     armRMesh.rotation.x = -1.1;
     armR.add(armRMesh);
 
@@ -150,10 +608,26 @@ window.Game = window.Game || {};
     armR.add(weaponHolder);
     root.add(armL, armR);
 
-    // Muzzle flash
-    const flashMat = new THREE.MeshBasicMaterial({ color: 0xfff1a8 });
-    const muzzleFlash = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.35), flashMat);
-    muzzleFlash.position.set(0.32, 1.02, 1.35);
+    // Multi-layered Starburst HDR Muzzle Flash (blooms vividly & rotates on every shot!)
+    const muzzleFlash = new THREE.Group();
+    const flashCoreMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xffe484,
+      emissiveIntensity: 5.2,
+      roughness: 0.1,
+    });
+    const flashSpikeMat = new THREE.MeshStandardMaterial({
+      color: 0xffc855,
+      emissive: 0xff8c29,
+      emissiveIntensity: 4.2,
+      transparent: true,
+      opacity: 0.92,
+      roughness: 0.2,
+    });
+    muzzleFlash.add(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.52), flashCoreMat));
+    muzzleFlash.add(new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.12, 0.2), flashSpikeMat));
+    muzzleFlash.add(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.68, 0.2), flashSpikeMat));
+    muzzleFlash.position.set(0.32, 1.02, 1.44);
     muzzleFlash.visible = false;
     root.add(muzzleFlash);
 
@@ -162,18 +636,61 @@ window.Game = window.Game || {};
       legR,
       armL,
       armR,
-      vestMesh,
+      armRMesh,
+      head,
+      eyeL,
+      eyeR,
+      origHeadMat: head.material,
+      origEyeMat: eyeL.material,
+      vestMesh: vestGroup,
       helmetGroup,
       headlamp,
       cap,
       brim,
       weaponHolder,
       muzzleFlash,
+      _infectedVisual: false,
     };
     return root;
   }
 
-  // Update held item 3D voxel model on player hand
+  // Shared materials for infected (zombified) players!
+  const PLAYER_ZOMBIE_SKIN_MAT = new THREE.MeshStandardMaterial({
+    color: 0x678a52,
+    roughness: 0.85,
+    metalness: 0.0,
+    emissive: 0x1a3812,
+    emissiveIntensity: 0.45,
+  });
+  const PLAYER_ZOMBIE_EYE_MAT = new THREE.MeshStandardMaterial({
+    color: 0xff3b2f,
+    emissive: 0xff281c,
+    emissiveIntensity: 3.2,
+    roughness: 0.15,
+  });
+
+  function setPlayerInfectedVisual(playerMesh, infected) {
+    if (!playerMesh || !playerMesh.userData) return;
+    const ud = playerMesh.userData;
+    const flag = !!infected;
+    if (ud._infectedVisual === flag) return;
+    ud._infectedVisual = flag;
+    if (ud.head) ud.head.material = flag ? PLAYER_ZOMBIE_SKIN_MAT : ud.origHeadMat;
+    if (ud.eyeL) ud.eyeL.material = flag ? PLAYER_ZOMBIE_EYE_MAT : ud.origEyeMat;
+    if (ud.eyeR) ud.eyeR.material = flag ? PLAYER_ZOMBIE_EYE_MAT : ud.origEyeMat;
+    if (ud.weaponHolder) ud.weaponHolder.visible = !flag;
+    if (ud.muzzleFlash && flag) ud.muzzleFlash.visible = false;
+    if (ud.armL) {
+      ud.armL.rotation.x = flag ? -1.48 : -0.7;
+      ud.armL.position.set(-0.46, flag ? 1.12 : 1.0, flag ? 0.28 : 0.14);
+    }
+    if (ud.armRMesh) {
+      ud.armRMesh.rotation.x = flag ? -1.48 : -1.1;
+      ud.armRMesh.position.set(0, flag ? -0.05 : -0.18, flag ? 0.28 : 0.2);
+    }
+  }
+
+  // Update held item 3D voxel model on player hand (with crisp metallic reflections!)
   function updatePlayerHeldMesh(playerMesh, itemInst) {
     const holder = playerMesh.userData.weaponHolder;
     while (holder.children.length > 0) {
@@ -187,182 +704,304 @@ window.Game = window.Game || {};
     if (def.weaponType === 'gun') {
       const g = new THREE.Group();
       if (id === 'handgun') {
-        g.add(makeBox(0.14, 0.16, 0.45, 0x454e59, 0, 0.06, 0.15));
-        g.add(makeBox(0.12, 0.22, 0.14, 0x2c3238, 0, -0.08, 0.02));
+        g.add(makeBox(0.14, 0.16, 0.46, 0x8b96a3, 0, 0.06, 0.15, true, { preset: 'metal' }));
+        g.add(makeBox(0.12, 0.22, 0.14, 0x2c3238, 0, -0.08, 0.02, true, { preset: 'darkMetal' }));
       } else if (id === 'smg') {
-        g.add(makeBox(0.16, 0.18, 0.72, 0x3b434d, 0, 0.06, 0.26));
-        g.add(makeBox(0.1, 0.32, 0.12, 0x252a30, 0, -0.12, 0.34));
+        g.add(makeBox(0.16, 0.18, 0.72, 0x5c6773, 0, 0.06, 0.26, true, { preset: 'metal' }));
+        g.add(makeBox(0.1, 0.32, 0.12, 0x2d343b, 0, -0.12, 0.34, true, { preset: 'darkMetal' }));
+        g.add(makeBox(0.08, 0.08, 0.22, 0xb0bac4, 0, 0.06, 0.68, true, { preset: 'metal' }));
       } else if (id === 'shotgun') {
-        g.add(makeBox(0.16, 0.16, 0.96, 0x4e5863, 0, 0.08, 0.34));
-        g.add(makeBox(0.17, 0.18, 0.4, 0x7d4f28, 0, 0.02, -0.06));
+        g.add(makeBox(0.16, 0.16, 0.98, 0x798591, 0, 0.08, 0.34, true, { preset: 'metal' }));
+        g.add(makeBox(0.17, 0.18, 0.4, 0x7d4f28, 0, 0.02, -0.06, true, { preset: 'wood' }));
       } else if (id === 'marksman') {
-        g.add(makeBox(0.15, 0.16, 1.25, 0x495443, 0, 0.07, 0.45));
-        g.add(makeBox(0.12, 0.12, 0.34, 0x22272c, 0, 0.21, 0.3));
+        g.add(makeBox(0.15, 0.16, 1.28, 0x62705e, 0, 0.07, 0.45, true, { preset: 'paintedMetal' }));
+        g.add(makeBox(0.11, 0.11, 0.36, 0xa8b5c2, 0, 0.07, 1.15, true, { preset: 'metal' }));
+        g.add(makeBox(0.12, 0.12, 0.36, 0x2a3138, 0, 0.21, 0.3, true, { preset: 'darkMetal' }));
+        g.add(makeBox(0.1, 0.1, 0.05, 0x4cc9ff, 0, 0.21, 0.49, false, { preset: 'glass' }));
+      } else if (id === 'crossbow') {
+        g.add(makeBox(0.14, 0.14, 0.92, 0x8f6239, 0, 0.06, 0.32, true, { preset: 'wood' }));
+        g.add(makeBox(0.95, 0.08, 0.12, 0xb8c5d2, 0, 0.08, 0.65, true, { preset: 'metal' }));
+        g.add(makeBox(0.05, 0.05, 0.85, 0xe4edf5, 0, 0.14, 0.45, false, { preset: 'metal' }));
+      } else if (id === 'lmg') {
+        g.add(makeBox(0.2, 0.22, 1.12, 0x4c5864, 0, 0.08, 0.4, true, { preset: 'paintedMetal' }));
+        g.add(makeBox(0.12, 0.12, 0.4, 0xa8b5c2, 0, 0.08, 1.06, true, { preset: 'metal' }));
+        g.add(makeBox(0.28, 0.28, 0.26, 0x4b6340, 0, -0.14, 0.38, true, { preset: 'paintedMetal' }));
+      } else if (id === 'flamethrower') {
+        // Pressurized red napalm tank + brass nozzle + glowing pilot flame!
+        g.add(makeBox(0.24, 0.24, 0.65, 0xc93628, 0, 0.06, 0.16, true, { preset: 'paintedMetal' }));
+        g.add(makeBox(0.16, 0.16, 0.72, 0x7d8a96, 0, 0.08, 0.72, true, { preset: 'metal' }));
+        g.add(makeBox(0.2, 0.2, 0.14, 0xe8b848, 0, 0.08, 1.08, true, { preset: 'gold' }));
+        g.add(makeBox(0.1, 0.14, 0.12, 0xff9d2e, 0, 0.02, 1.18, false, {
+          preset: 'glow',
+          emissive: 0xff6e1a,
+          emissiveIntensity: 3.4,
+        }));
+      } else if (id === 'grenade_launcher') {
+        // Heavy rotary drum grenade launcher
+        g.add(makeBox(0.18, 0.18, 0.96, 0x526346, 0, 0.08, 0.35, true, { preset: 'paintedMetal' }));
+        g.add(makeBox(0.32, 0.32, 0.32, 0x3a424a, 0, 0.04, 0.28, true, { preset: 'darkMetal' }));
+        g.add(makeBox(0.22, 0.22, 0.42, 0x8d9aa6, 0, 0.09, 0.85, true, { preset: 'metal' }));
+      } else if (id === 'rpg') {
+        // Iconic shoulder-mounted olive tube + red warhead nose cone!
+        g.add(makeBox(0.24, 0.24, 1.32, 0x4a5e40, 0, 0.14, 0.28, true, { preset: 'paintedMetal' }));
+        g.add(makeBox(0.3, 0.3, 0.2, 0x2c333a, 0, 0.14, -0.38, true, { preset: 'darkMetal' }));
+        g.add(makeBox(0.32, 0.32, 0.38, 0xd43b2c, 0, 0.14, 1.08, true, { preset: 'paintedMetal' }));
+        g.add(makeBox(0.2, 0.2, 0.18, 0xf2c249, 0, 0.14, 1.32, true, { preset: 'gold' }));
+      } else if (id === 'railgun') {
+        // Twin steel magnetic rails + intense cyan glowing plasma core!
+        g.add(makeBox(0.22, 0.22, 0.52, 0x38434f, 0, 0.08, 0.12, true, { preset: 'darkMetal' }));
+        g.add(makeBox(0.1, 0.08, 1.05, 0xd4e0ec, -0.09, 0.12, 0.72, true, { preset: 'metal' }));
+        g.add(makeBox(0.1, 0.08, 1.05, 0xd4e0ec, 0.09, 0.12, 0.72, true, { preset: 'metal' }));
+        g.add(makeBox(0.12, 0.12, 0.96, 0x4cc9ff, 0, 0.1, 0.68, false, {
+          preset: 'glow',
+          emissive: 0x38c2ff,
+          emissiveIntensity: 3.6,
+        }));
       } else {
         // assault rifle
-        g.add(makeBox(0.16, 0.18, 1.05, 0x424e44, 0, 0.07, 0.38));
-        g.add(makeBox(0.11, 0.28, 0.14, 0x272c28, 0, -0.1, 0.35));
+        g.add(makeBox(0.16, 0.18, 1.06, 0x536156, 0, 0.07, 0.38, true, { preset: 'paintedMetal' }));
+        g.add(makeBox(0.1, 0.1, 0.26, 0x9aa6b2, 0, 0.07, 0.96, true, { preset: 'metal' }));
+        g.add(makeBox(0.11, 0.28, 0.14, 0x2b312d, 0, -0.1, 0.35, true, { preset: 'darkMetal' }));
       }
 
-      // Attachment visual blocks!
+      // Attachment visual blocks (Metallic & Glowing)
       const att = itemInst.attachments || {};
       if (att.optic) {
-        g.add(makeBox(0.12, 0.12, 0.18, 0x2c333a, 0, 0.2, 0.22));
-        g.add(makeBox(0.06, 0.06, 0.05, 0x45e675, 0, 0.2, 0.31, false));
+        g.add(makeBox(0.12, 0.12, 0.18, 0x3a434d, 0, 0.2, 0.22, true, { preset: 'metal' }));
+        g.add(makeBox(0.06, 0.06, 0.05, 0x45ff7a, 0, 0.2, 0.32, false, {
+          preset: 'glow',
+          emissive: 0x3dff72,
+          emissiveIntensity: 2.8,
+        }));
       }
       if (att.light) {
-        g.add(makeBox(0.1, 0.1, 0.22, 0x5c6670, 0.12, 0.04, 0.48));
-        const bulb = new THREE.Mesh(
-          new THREE.BoxGeometry(0.08, 0.08, 0.05),
-          new THREE.MeshBasicMaterial({ color: 0xfff59e })
-        );
-        bulb.position.set(0.12, 0.04, 0.6);
-        g.add(bulb);
+        g.add(makeBox(0.1, 0.1, 0.22, 0x7d8a96, 0.12, 0.04, 0.48, true, { preset: 'metal' }));
+        g.add(makeBox(0.08, 0.08, 0.05, 0xfff6a8, 0.12, 0.04, 0.61, false, {
+          preset: 'glow',
+          emissive: 0xfff099,
+          emissiveIntensity: 3.2,
+        }));
       }
       if (att.mag) {
-        g.add(makeBox(0.13, 0.36, 0.16, 0xd6993e, 0, -0.16, 0.32));
+        g.add(makeBox(0.13, 0.36, 0.16, 0xe0a542, 0, -0.16, 0.32, true, { preset: 'gold' }));
       }
       if (att.muzzle) {
-        g.add(makeBox(0.13, 0.13, 0.28, 0xc95742, 0, 0.07, 0.85));
+        g.add(makeBox(0.13, 0.13, 0.28, 0xc96248, 0, 0.07, 0.88, true, { preset: 'metal' }));
+      }
+      // High-level weapon visual evolution (Lv.20+ gold rail, Lv.50+ cyan plasma core, Lv.80+ legendary trim)
+      const upLv = itemInst.upgradeLv || 1;
+      if (upLv >= 20) {
+        g.add(makeBox(0.18, 0.04, 0.42, 0xf2c249, 0, 0.16, 0.28, false, { preset: 'gold' }));
+      }
+      if (upLv >= 50) {
+        g.add(makeBox(0.19, 0.05, 0.34, 0x4cc9ff, 0, 0.07, 0.42, false, {
+          preset: 'glow',
+          emissive: 0x38b6ff,
+          emissiveIntensity: 2.5,
+        }));
+      }
+      if (upLv >= 80) {
+        g.add(makeBox(0.18, 0.04, 0.3, 0xffd54f, 0, -0.02, 0.62, false, { preset: 'gold' }));
       }
       holder.add(g);
     } else if (id === 'axe') {
       const g = new THREE.Group();
-      g.add(makeBox(0.1, 0.1, 0.85, 0x8a5a30, 0, 0, 0.25));
-      g.add(makeBox(0.32, 0.09, 0.28, 0xc5cfd9, 0.12, 0, 0.58));
+      g.add(makeBox(0.1, 0.1, 0.85, 0x8a5a30, 0, 0, 0.25, true, { preset: 'wood' }));
+      g.add(makeBox(0.34, 0.09, 0.3, 0xd8e2ec, 0.12, 0, 0.58, true, { preset: 'metal' }));
       holder.add(g);
     } else if (id === 'pickaxe') {
       const g = new THREE.Group();
-      g.add(makeBox(0.1, 0.1, 0.88, 0x8a5a30, 0, 0, 0.25));
-      g.add(makeBox(0.68, 0.11, 0.16, 0x93a5b8, 0, 0, 0.62));
+      g.add(makeBox(0.1, 0.1, 0.88, 0x8a5a30, 0, 0, 0.25, true, { preset: 'wood' }));
+      g.add(makeBox(0.7, 0.11, 0.16, 0xb8c8d8, 0, 0, 0.62, true, { preset: 'metal' }));
       holder.add(g);
     } else if (id === 'knife') {
       const g = new THREE.Group();
-      g.add(makeBox(0.08, 0.08, 0.24, 0x59422e, 0, 0, 0.06));
-      g.add(makeBox(0.06, 0.1, 0.38, 0xd8e0e8, 0, 0, 0.34));
+      g.add(makeBox(0.08, 0.08, 0.24, 0x59422e, 0, 0, 0.06, true, { preset: 'wood' }));
+      g.add(makeBox(0.06, 0.1, 0.38, 0xe4edf5, 0, 0, 0.34, true, { preset: 'metal' }));
       holder.add(g);
     } else if (def.category === 'buildable') {
-      holder.add(makeBox(0.34, 0.34, 0.34, parseInt(def.color.replace('#', '0x'), 16), 0, 0.05, 0.2));
+      holder.add(makeBox(0.34, 0.34, 0.34, parseInt(def.color.replace('#', '0x'), 16), 0, 0.05, 0.2, true, { preset: 'wood' }));
     } else if (id === 'medkit') {
-      holder.add(makeBox(0.34, 0.24, 0.28, 0xeef2f5, 0, 0.02, 0.2));
-      holder.add(makeBox(0.14, 0.26, 0.1, 0x46b859, 0, 0.02, 0.2));
+      holder.add(makeBox(0.34, 0.24, 0.28, 0xeef2f5, 0, 0.02, 0.2, true, { preset: 'paintedMetal' }));
+      holder.add(makeBox(0.14, 0.26, 0.1, 0x46e064, 0, 0.02, 0.2, false, {
+        preset: 'glow',
+        emissive: 0x3ad658,
+        emissiveIntensity: 1.3,
+      }));
     }
   }
 
-  // --- Zombie Voxel Meshes ---
+  // Shared high-intensity hit flash material for zero-overhead per-zombie impact flash!
+  const ZOMBIE_HIT_FLASH_MAT = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    emissive: 0xff8c7a,
+    emissiveIntensity: 2.6,
+    roughness: 0.3,
+  });
+
+  function setZombieHitFlash(zombieMesh, flashing) {
+    if (!zombieMesh || zombieMesh.userData._flashing === flashing) return;
+    zombieMesh.userData._flashing = flashing;
+    const parts = zombieMesh.userData.flashParts;
+    if (!parts) return;
+    for (let i = 0; i < parts.length; i++) {
+      const m = parts[i];
+      m.material = flashing ? ZOMBIE_HIT_FLASH_MAT : m.userData.origMat;
+    }
+  }
+
+  // --- Zombie Voxel Meshes (with HDR glowing eyes for eerie Bloom + Hit Flash support!) ---
   function createZombieMesh(typeDef) {
     const root = new THREE.Group();
     const s = typeDef.scale || 1.0;
 
     if (typeDef.isDog) {
-      // Voxel Zombie Dog with glowing lime-green eyes (seen in video!)
-      const body = makeBox(0.5, 0.44, 1.05, typeDef.skinColor, 0, 0.56, 0);
-      const head = makeBox(0.42, 0.38, 0.46, 0x2f3236, 0, 0.72, 0.62);
-      const snout = makeBox(0.28, 0.22, 0.26, 0x4b4f54, 0, 0.64, 0.92);
-      const eyeMat = new THREE.MeshBasicMaterial({ color: typeDef.eyeColor || 0x9bff3b });
-      const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.06), eyeMat);
-      eyeL.position.set(-0.12, 0.78, 0.86);
-      const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.06), eyeMat);
-      eyeR.position.set(0.12, 0.78, 0.86);
-      const legFL = makeBox(0.16, 0.44, 0.16, 0x26292c, -0.17, 0.22, 0.34);
-      const legFR = makeBox(0.16, 0.44, 0.16, 0x26292c, 0.17, 0.22, 0.34);
-      const legBL = makeBox(0.16, 0.44, 0.16, 0x26292c, -0.17, 0.22, -0.34);
-      const legBR = makeBox(0.16, 0.44, 0.16, 0x26292c, 0.17, 0.22, -0.34);
+      const body = makeBox(0.5, 0.44, 1.05, typeDef.skinColor, 0, 0.56, 0, true, { preset: 'skin' });
+      const head = makeBox(0.42, 0.38, 0.46, 0x2f3236, 0, 0.72, 0.62, true, { preset: 'skin' });
+      const snout = makeBox(0.28, 0.22, 0.26, 0x4b4f54, 0, 0.64, 0.92, true, { preset: 'skin' });
+      const eyeColor = typeDef.eyeColor || 0x9bff3b;
+      const eyeL = makeBox(0.1, 0.1, 0.06, eyeColor, -0.12, 0.78, 0.86, false, {
+        preset: 'glow',
+        emissive: eyeColor,
+        emissiveIntensity: 3.2,
+      });
+      const eyeR = makeBox(0.1, 0.1, 0.06, eyeColor, 0.12, 0.78, 0.86, false, {
+        preset: 'glow',
+        emissive: eyeColor,
+        emissiveIntensity: 3.2,
+      });
+      const legFL = makeBox(0.16, 0.44, 0.16, 0x26292c, -0.17, 0.22, 0.34, true, { preset: 'skin' });
+      const legFR = makeBox(0.16, 0.44, 0.16, 0x26292c, 0.17, 0.22, 0.34, true, { preset: 'skin' });
+      const legBL = makeBox(0.16, 0.44, 0.16, 0x26292c, -0.17, 0.22, -0.34, true, { preset: 'skin' });
+      const legBR = makeBox(0.16, 0.44, 0.16, 0x26292c, 0.17, 0.22, -0.34, true, { preset: 'skin' });
       root.add(body, head, snout, eyeL, eyeR, legFL, legFR, legBL, legBR);
       root.userData = { legL: legFL, legR: legFR, legBL, legBR, isDog: true };
     } else {
-      const legL = makeBox(0.28, 0.62, 0.28, typeDef.pantsColor, -0.17, 0.31, 0);
-      const legR = makeBox(0.28, 0.62, 0.28, typeDef.pantsColor, 0.17, 0.31, 0);
-      const torso = makeBox(0.7, 0.76, 0.4, typeDef.shirtColor, 0, 0.99, 0);
-      const head = makeBox(0.52, 0.52, 0.52, typeDef.skinColor, 0, 1.64, 0.04);
-      const eyeMat = new THREE.MeshBasicMaterial({
-        color: typeDef.isBoss ? 0xff4238 : 0xd9483b,
+      const legL = makeBox(0.28, 0.62, 0.28, typeDef.pantsColor, -0.17, 0.31, 0, true, { preset: 'fabric' });
+      const legR = makeBox(0.28, 0.62, 0.28, typeDef.pantsColor, 0.17, 0.31, 0, true, { preset: 'fabric' });
+      const torso = makeBox(0.7, 0.76, 0.4, typeDef.shirtColor, 0, 0.99, 0, true, { preset: 'fabric' });
+      const head = makeBox(0.52, 0.52, 0.52, typeDef.skinColor, 0, 1.64, 0.04, true, { preset: 'skin' });
+      const eyeCol = typeDef.isBoss ? 0xff4538 : 0xe0483a;
+      const eyeInt = typeDef.isBoss ? 3.5 : 2.2;
+      const eyeL = makeBox(0.1, 0.08, 0.05, eyeCol, -0.12, 1.68, 0.31, false, {
+        preset: 'glow',
+        emissive: eyeCol,
+        emissiveIntensity: eyeInt,
       });
-      const eyeL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 0.05), eyeMat);
-      eyeL.position.set(-0.12, 1.68, 0.31);
-      const eyeR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 0.05), eyeMat);
-      eyeR.position.set(0.12, 1.68, 0.31);
+      const eyeR = makeBox(0.1, 0.08, 0.05, eyeCol, 0.12, 1.68, 0.31, false, {
+        preset: 'glow',
+        emissive: eyeCol,
+        emissiveIntensity: eyeInt,
+      });
 
-      // Outstretched zombie arms
-      const armL = makeBox(0.24, 0.24, 0.66, typeDef.skinColor, -0.47, 1.16, 0.32);
-      const armR = makeBox(0.24, 0.24, 0.66, typeDef.skinColor, 0.47, 1.16, 0.32);
+      const armL = makeBox(0.24, 0.24, 0.66, typeDef.skinColor, -0.47, 1.16, 0.32, true, { preset: 'skin' });
+      const armR = makeBox(0.24, 0.24, 0.66, typeDef.skinColor, 0.47, 1.16, 0.32, true, { preset: 'skin' });
 
-      // Boss shoulder pads & bloody patches
       if (typeDef.isBoss) {
-        root.add(makeBox(0.38, 0.34, 0.48, 0x70855c, -0.52, 1.32, 0));
-        root.add(makeBox(0.38, 0.34, 0.48, 0x70855c, 0.52, 1.32, 0));
+        // Metallic bolted armor pauldrons on Boss!
+        root.add(makeBox(0.4, 0.36, 0.5, 0x5c6670, -0.54, 1.32, 0, true, { preset: 'paintedMetal' }));
+        root.add(makeBox(0.4, 0.36, 0.5, 0x5c6670, 0.54, 1.32, 0, true, { preset: 'paintedMetal' }));
+        root.add(makeBox(0.14, 0.14, 0.14, 0xd0dce8, -0.68, 1.46, 0.14, false, { preset: 'metal' }));
+        root.add(makeBox(0.14, 0.14, 0.14, 0xd0dce8, 0.68, 1.46, 0.14, false, { preset: 'metal' }));
       }
       root.add(legL, legR, torso, head, eyeL, eyeR, armL, armR);
       root.userData = { legL, legR, armL, armR };
     }
 
     root.scale.set(s, s, s);
+    // Cache body parts & original materials for instant per-zombie white/red hit flash!
+    const flashParts = [];
+    root.traverse((ch) => {
+      if (ch.isMesh && ch.material) {
+        ch.userData.origMat = ch.material;
+        flashParts.push(ch);
+      }
+    });
+    root.userData.flashParts = flashParts;
+    root.userData._flashing = false;
+    root.userData.baseScale = s;
     return root;
   }
 
-  // --- Harvestable Voxel Pine Tree (Tiered dark green blocks like the video) ---
+  // --- Harvestable Voxel Pine Tree ---
   function createTreeMesh(scale) {
     const g = new THREE.Group();
     const s = scale || 1.0;
-    // Trunk
-    g.add(makeBox(0.65, 1.4, 0.65, 0x4f3522, 0, 0.7, 0));
-    // 4 tiered blocky foliage layers
-    g.add(makeBox(2.5, 0.75, 2.5, 0x133824, 0, 1.65, 0));
-    g.add(makeBox(2.0, 0.75, 2.0, 0x18452c, 0, 2.35, 0));
-    g.add(makeBox(1.4, 0.75, 1.4, 0x1d5235, 0, 3.05, 0));
-    g.add(makeBox(0.8, 0.75, 0.8, 0x225e3d, 0, 3.7, 0));
+    g.add(makeBox(0.65, 1.4, 0.65, 0x543824, 0, 0.7, 0, true, { preset: 'wood' }));
+    g.add(makeBox(2.5, 0.75, 2.5, 0x174029, 0, 1.65, 0, true, { preset: 'foliage' }));
+    g.add(makeBox(2.0, 0.75, 2.0, 0x1c4e32, 0, 2.35, 0, true, { preset: 'foliage' }));
+    g.add(makeBox(1.4, 0.75, 1.4, 0x225c3c, 0, 3.05, 0, true, { preset: 'foliage' }));
+    g.add(makeBox(0.8, 0.75, 0.8, 0x286b46, 0, 3.7, 0, true, { preset: 'foliage' }));
     g.scale.set(s, s, s);
     return g;
   }
 
-  // --- Harvestable Voxel Rock / Ore Node ---
+  // --- Harvestable Voxel Rock / Ore Node (Metallic glinting ore!) ---
   function createRockMesh(hasOre) {
     const g = new THREE.Group();
-    g.add(makeBox(1.85, 1.05, 1.75, 0x6f7780, 0, 0.52, 0));
-    g.add(makeBox(1.3, 0.7, 1.25, 0x879099, 0.15, 1.25, -0.1));
-    g.add(makeBox(0.85, 0.55, 0.9, 0x5c636b, -0.55, 0.3, 0.45));
+    g.add(makeBox(1.85, 1.05, 1.75, 0x727b85, 0, 0.52, 0, true, { preset: 'stone' }));
+    g.add(makeBox(1.3, 0.7, 1.25, 0x8b959e, 0.15, 1.25, -0.1, true, { preset: 'stone' }));
+    g.add(makeBox(0.85, 0.55, 0.9, 0x5e666e, -0.55, 0.3, 0.45, true, { preset: 'stone' }));
     if (hasOre) {
-      // Glowing metallic scrap/ore speckles
-      g.add(makeBox(0.32, 0.32, 0.32, 0xc79248, 0.65, 0.95, 0.45));
-      g.add(makeBox(0.28, 0.28, 0.28, 0xd9a85b, -0.4, 1.15, 0.35));
-      g.add(makeBox(0.26, 0.26, 0.26, 0x45c493, 0.2, 1.48, -0.2));
+      g.add(makeBox(0.32, 0.32, 0.32, 0xd8a050, 0.65, 0.95, 0.45, true, { preset: 'gold' }));
+      g.add(makeBox(0.28, 0.28, 0.28, 0xe6b868, -0.4, 1.15, 0.35, true, { preset: 'gold' }));
+      g.add(makeBox(0.26, 0.26, 0.26, 0x52f2b8, 0.2, 1.48, -0.2, true, {
+        preset: 'metal',
+        emissive: 0x26c48a,
+        emissiveIntensity: 1.5,
+      }));
     }
     return g;
   }
 
-  // --- Decorative Military Props (barrels, crates, cover blocks, trucks) ---
+  // --- Decorative Military Props (Painted Metal Barrels, Glass-Cab Trucks, Crates) ---
   function createPropMesh(kind) {
     const g = new THREE.Group();
     if (kind === 'red_barrel') {
-      g.add(makeBox(0.75, 1.15, 0.75, 0xb82921, 0, 0.58, 0));
-      g.add(makeBox(0.82, 0.12, 0.82, 0x871c16, 0, 0.88, 0));
-      g.add(makeBox(0.82, 0.12, 0.82, 0x871c16, 0, 0.3, 0));
+      g.add(makeBox(0.75, 1.15, 0.75, 0xc42c24, 0, 0.58, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(0.82, 0.12, 0.82, 0xa8b4c0, 0, 0.88, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.82, 0.12, 0.82, 0xa8b4c0, 0, 0.3, 0, true, { preset: 'metal' }));
     } else if (kind === 'blue_barrel') {
-      g.add(makeBox(0.75, 1.15, 0.75, 0x245d9e, 0, 0.58, 0));
-      g.add(makeBox(0.82, 0.12, 0.82, 0x194475, 0, 0.88, 0));
-      g.add(makeBox(0.82, 0.12, 0.82, 0x194475, 0, 0.3, 0));
+      g.add(makeBox(0.75, 1.15, 0.75, 0x2665ab, 0, 0.58, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(0.82, 0.12, 0.82, 0xa8b4c0, 0, 0.88, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.82, 0.12, 0.82, 0xa8b4c0, 0, 0.3, 0, true, { preset: 'metal' }));
     } else if (kind === 'crate') {
-      g.add(makeBox(1.15, 1.1, 1.15, 0x8a5629, 0, 0.55, 0));
-      g.add(makeBox(1.22, 0.16, 1.22, 0x6b411d, 0, 0.95, 0));
-      g.add(makeBox(1.22, 0.16, 1.22, 0x6b411d, 0, 0.16, 0));
+      g.add(makeBox(1.15, 1.1, 1.15, 0x8a5629, 0, 0.55, 0, true, { preset: 'wood' }));
+      g.add(makeBox(1.22, 0.16, 1.22, 0x6b411d, 0, 0.95, 0, true, { preset: 'wood' }));
+      g.add(makeBox(1.22, 0.16, 1.22, 0x6b411d, 0, 0.16, 0, true, { preset: 'wood' }));
+      // Metallic corner latches
+      g.add(makeBox(0.2, 0.24, 0.08, 0xa5b0ba, 0, 0.75, 0.6, false, { preset: 'metal' }));
     } else if (kind === 'concrete') {
-      g.add(makeBox(1.5, 0.9, 1.5, 0x7b8187, 0, 0.45, 0));
-      g.add(makeBox(1.1, 0.45, 1.1, 0x5c6268, 0, 1.05, 0));
+      g.add(makeBox(1.5, 0.9, 1.5, 0x7e858c, 0, 0.45, 0, true, { preset: 'stone' }));
+      g.add(makeBox(1.1, 0.45, 1.1, 0x60676e, 0, 1.05, 0, true, { preset: 'stone' }));
     } else if (kind === 'truck') {
-      // Blocky abandoned military truck like in the video
-      g.add(makeBox(2.2, 1.45, 3.6, 0x7a796b, 0, 1.15, -0.5));
-      g.add(makeBox(2.1, 1.2, 1.5, 0x666559, 0, 1.0, 1.9));
-      g.add(makeBox(1.9, 0.55, 0.1, 0x2a333b, 0, 1.2, 2.66, false));
-      // Wheels
-      g.add(makeBox(0.4, 0.7, 0.7, 0x222529, -1.1, 0.35, 1.5));
-      g.add(makeBox(0.4, 0.7, 0.7, 0x222529, 1.1, 0.35, 1.5));
-      g.add(makeBox(0.4, 0.7, 0.7, 0x222529, -1.1, 0.35, -1.4));
-      g.add(makeBox(0.4, 0.7, 0.7, 0x222529, 1.1, 0.35, -1.4));
+      // Military truck with metallic cab, chrome bumper, reflective glass, glowing dim headlights
+      g.add(makeBox(2.2, 1.45, 3.6, 0x7a796b, 0, 1.15, -0.5, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(2.1, 1.2, 1.5, 0x666559, 0, 1.0, 1.9, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(1.9, 0.55, 0.1, 0x3b546b, 0, 1.2, 2.66, false, { preset: 'glass' }));
+      // Metallic bumper & headlights
+      g.add(makeBox(2.22, 0.22, 0.2, 0x9aa6b2, 0, 0.55, 2.7, true, { preset: 'metal' }));
+      g.add(makeBox(0.28, 0.18, 0.08, 0xffe49c, -0.72, 0.85, 2.68, false, {
+        preset: 'glow',
+        emissive: 0xffd270,
+        emissiveIntensity: 1.4,
+      }));
+      g.add(makeBox(0.28, 0.18, 0.08, 0xffe49c, 0.72, 0.85, 2.68, false, {
+        preset: 'glow',
+        emissive: 0xffd270,
+        emissiveIntensity: 1.4,
+      }));
+      // Wheels + hubcaps
+      [[-1.1, 1.5], [1.1, 1.5], [-1.1, -1.4], [1.1, -1.4]].forEach(([wx, wz]) => {
+        g.add(makeBox(0.4, 0.7, 0.7, 0x222529, wx, 0.35, wz, true, { preset: 'matte' }));
+        g.add(makeBox(0.44, 0.28, 0.28, 0x9aa6b2, wx, 0.35, wz, false, { preset: 'metal' }));
+      });
     }
     return g;
   }
 
-  // --- Upgradeable Central House / Barrack (Enterable with Auto-Hide Roof + Interior Chest & Workbench!) ---
+  // --- Upgradeable Central House / Barrack ---
+  // Supports smooth semi-transparency when player walks behind house (+ auto-hide roof inside)
   function createHouseMesh(levelDef) {
     const root = new THREE.Group();
     const W = levelDef.width;
@@ -373,105 +1012,329 @@ window.Game = window.Game || {};
     const wallT = 0.45;
     const doorW = 2.0;
 
-    // 1) Perimeter tan sandbag/foundation border (iconic video look!)
-    const padColor = 0xb59c72;
+    // Track per-instance materials for smooth see-through behind house!
+    const shellMaterials = [];
+    const roofMaterials = [];
+    const occluderMeshes = [];
+
+    function addShellBox(w, h, d, color, x, y, z, castShadow, opts) {
+      const mOpts = Object.assign({ unique: true }, opts || {});
+      const mesh = makeBox(w, h, d, color, x, y, z, castShadow, mOpts);
+      shellMaterials.push(mesh.material);
+      occluderMeshes.push(mesh);
+      shellGroup.add(mesh);
+      return mesh;
+    }
+
+    function addRoofBox(w, h, d, color, x, y, z, castShadow, opts) {
+      const mOpts = Object.assign({ unique: true }, opts || {});
+      const mesh = makeBox(w, h, d, color, x, y, z, castShadow, mOpts);
+      roofMaterials.push(mesh.material);
+      occluderMeshes.push(mesh);
+      roofGroup.add(mesh);
+      return mesh;
+    }
+
+    // 1) Perimeter foundation / stone courtyard apron (evolves from sandbags to castle courtyard stone!)
+    const tier = levelDef.tier !== undefined ? levelDef.tier : Math.min(9, Math.floor((levelDef.level - 1) / 10));
+    const padColor = tier >= 8 ? 0xe6d49c : tier >= 5 ? 0x9aa2ab : 0xb59c72;
+    const padPreset = tier >= 5 ? 'stone' : 'matte';
     const padW = W + 2.4;
     const padD = D + 2.4;
-    const padT = 0.35;
-    // Ground yard floor inside perimeter
-    root.add(makeBox(padW - 0.3, 0.08, padD - 0.3, 0x5c4b37, 0, 0.04, 0, false));
-    // Sandbag borders with front doorway gap
-    root.add(makeBox(padW, 0.55, padT, padColor, 0, 0.28, -padD / 2));
-    root.add(makeBox(padT, 0.55, padD, padColor, -padW / 2, 0.28, 0));
-    root.add(makeBox(padT, 0.55, padD, padColor, padW / 2, 0.28, 0));
-    const frontSeg = (padW - 2.6) / 2;
-    root.add(makeBox(frontSeg, 0.55, padT, padColor, -(padW / 2 - frontSeg / 2), 0.28, padD / 2));
-    root.add(makeBox(frontSeg, 0.55, padT, padColor, padW / 2 - frontSeg / 2, 0.28, padD / 2));
+    const padT = 0.38;
+    const yardCol = tier >= 6 ? 0x7b828a : tier >= 4 ? 0x62666b : 0x5c4b37;
+    root.add(makeBox(padW - 0.3, 0.08, padD - 0.3, yardCol, 0, 0.04, 0, false, { preset: 'stone' }));
+    root.add(makeBox(padW, 0.55, padT, padColor, 0, 0.28, -padD / 2, true, { preset: padPreset }));
+    root.add(makeBox(padT, 0.55, padD, padColor, -padW / 2, 0.28, 0, true, { preset: padPreset }));
+    root.add(makeBox(padT, 0.55, padD, padColor, padW / 2, 0.28, 0, true, { preset: padPreset }));
+    const frontSeg = (padW - 2.8) / 2;
+    root.add(makeBox(frontSeg, 0.55, padT, padColor, -(padW / 2 - frontSeg / 2), 0.28, padD / 2, true, { preset: padPreset }));
+    root.add(makeBox(frontSeg, 0.55, padT, padColor, padW / 2 - frontSeg / 2, 0.28, padD / 2, true, { preset: padPreset }));
 
-    // Welcome green entrance zone mat (like video's green pad at barrack door)
-    root.add(makeBox(2.2, 0.06, 1.3, 0x4d7343, 0, 0.06, hd + 0.75, false));
+    // Entrance carpet / royal runner mat!
+    const matCol = tier >= 6 ? 0x9e242c : tier >= 4 ? 0x3b638a : 0x4d7343;
+    root.add(makeBox(2.2, 0.07, 1.45, matCol, 0, 0.06, hd + 0.78, false, { preset: 'fabric' }));
+    if (tier >= 6) {
+      root.add(makeBox(2.36, 0.05, 1.52, 0xe8bc4c, 0, 0.05, hd + 0.78, false, { preset: 'gold' }));
+    }
 
-    // 2) Interior floor
-    root.add(makeBox(W - 0.2, 0.14, D - 0.2, 0x7d6447, 0, 0.09, 0, false));
+    // 2) Interior floor (wood planks -> castle stone -> royal marble carpet)
+    const floorCol = tier >= 6 ? 0x9ea5ad : tier >= 3 ? 0x6c6e70 : 0x7d6447;
+    root.add(makeBox(W - 0.2, 0.14, D - 0.2, floorCol, 0, 0.09, 0, false, { preset: tier >= 3 ? 'stone' : 'wood' }));
+    if (tier >= 6) {
+      root.add(makeBox(2.2, 0.16, D - 1.2, 0x8f2228, 0, 0.095, 0.4, false, { preset: 'fabric' }));
+    }
 
-    // 3) Walls (North, West, East, and South with Doorway)
+    // 3) Walls Shell Group (North, West, East, South with Doorway + Castle Gatehouse & Corner Towers!)
+    const shellGroup = new THREE.Group();
     const wc = levelDef.wallColor;
-    root.add(makeBox(W, H, wallT, wc, 0, H / 2, -hd + wallT / 2));
-    root.add(makeBox(wallT, H, D, wc, -hw + wallT / 2, H / 2, 0));
-    root.add(makeBox(wallT, H, D, wc, hw - wallT / 2, H / 2, 0));
+    const tc = levelDef.trimColor || 0x737d87;
+    const wallPreset = tier === 3 || tier === 7 ? 'paintedMetal' : tier >= 2 ? 'stone' : 'wood';
+    const trimPreset = tier >= 6 ? 'gold' : 'metal';
+
+    addShellBox(W, H, wallT, wc, 0, H / 2, -hd + wallT / 2, true, { preset: wallPreset });
+    addShellBox(wallT, H, D, wc, -hw + wallT / 2, H / 2, 0, true, { preset: wallPreset });
+    addShellBox(wallT, H, D, wc, hw - wallT / 2, H / 2, 0, true, { preset: wallPreset });
 
     const sideWallW = (W - doorW) / 2;
-    root.add(makeBox(sideWallW, H, wallT, wc, -(hw - sideWallW / 2), H / 2, hd - wallT / 2));
-    root.add(makeBox(sideWallW, H, wallT, wc, hw - sideWallW / 2, H / 2, hd - wallT / 2));
-    // Lintel above door
-    root.add(makeBox(doorW, 0.55, wallT + 0.06, 0x3f362d, 0, H - 0.28, hd - wallT / 2));
+    addShellBox(sideWallW, H, wallT, wc, -(hw - sideWallW / 2), H / 2, hd - wallT / 2, true, { preset: wallPreset });
+    addShellBox(sideWallW, H, wallT, wc, hw - sideWallW / 2, H / 2, hd - wallT / 2, true, { preset: wallPreset });
 
-    // Corner reinforcement pillars (stronger visual for Lv.2+)
-    if (levelDef.level >= 2) {
-      const pc = levelDef.level >= 4 ? 0x38414a : 0x575d63;
-      [[-hw, -hd], [hw, -hd], [-hw, hd], [hw, hd]].forEach(([cx, cz]) => {
-        root.add(makeBox(0.68, H + 0.2, 0.68, pc, cx, (H + 0.2) / 2, cz));
+    // Door lintel / Castle Gatehouse Arch
+    addShellBox(doorW, 0.6, wallT + 0.1, tier >= 5 ? tc : 0x3f362d, 0, H - 0.3, hd - wallT / 2, true, { preset: tier >= 5 ? trimPreset : 'wood' });
+    addShellBox(doorW + 0.25, 0.14, wallT + 0.18, tc, 0, H - 0.62, hd - wallT / 2, false, { preset: trimPreset });
+
+    // Castle Gatehouse twin pillars & portcullis arch (Tier 5+: Lv.50+)
+    if (tier >= 5) {
+      const gateH = H + 1.1;
+      addShellBox(0.75, gateH, 0.85, wc, -doorW / 2 - 0.38, gateH / 2, hd + 0.12, true, { preset: wallPreset });
+      addShellBox(0.75, gateH, 0.85, wc, doorW / 2 + 0.38, gateH / 2, hd + 0.12, true, { preset: wallPreset });
+      addShellBox(doorW + 1.6, 0.55, 0.92, tc, 0, gateH + 0.15, hd + 0.12, true, { preset: trimPreset });
+      // Twin glowing castle gate braziers / lanterns!
+      [-doorW / 2 - 0.38, doorW / 2 + 0.38].forEach((gx) => {
+        addShellBox(0.32, 0.34, 0.32, tier >= 9 ? 0x4cc9ff : 0xffbe4f, gx, gateH + 0.45, hd + 0.12, false, {
+          preset: 'glow',
+          emissive: tier >= 9 ? 0x38b6ff : 0xff9d2e,
+          emissiveIntensity: 2.5,
+        });
       });
     }
 
-    // 4) Interior Furniture: Storage Chest & Workbench & Interior Lamp!
+    // Horizontal decorative gold/metal band around castle walls (Tier 6+: Lv.60+)
+    if (tier >= 6) {
+      addShellBox(W + 0.12, 0.22, wallT + 0.12, tc, 0, H - 0.15, -hd + wallT / 2, false, { preset: trimPreset });
+      addShellBox(wallT + 0.12, 0.22, D + 0.12, tc, -hw + wallT / 2, H - 0.15, 0, false, { preset: trimPreset });
+      addShellBox(wallT + 0.12, 0.22, D + 0.12, tc, hw - wallT / 2, H - 0.15, 0, false, { preset: trimPreset });
+    }
+
+    // Corner Pillars (Lv.10+) -> Tall Castle Watchtowers (Tier 4+: Lv.40+)!
+    if (levelDef.level >= 10 && tier < 4) {
+      const pc = tier >= 3 ? 0x5c6875 : 0x737d87;
+      [[-hw, -hd], [hw, -hd], [-hw, hd], [hw, hd]].forEach(([cx, cz]) => {
+        addShellBox(0.74, H + 0.25, 0.74, pc, cx, (H + 0.25) / 2, cz, true, { preset: 'metal' });
+      });
+    } else if (tier >= 4) {
+      const towerW = tier >= 7 ? 1.85 : tier >= 5 ? 1.55 : 1.25;
+      const towerH = H + 1.4 + (tier - 4) * 0.55;
+      [[-hw - 0.15, -hd - 0.15], [hw + 0.15, -hd - 0.15], [-hw - 0.15, hd + 0.15], [hw + 0.15, hd + 0.15]].forEach(([cx, cz]) => {
+        addShellBox(towerW, towerH, towerW, wc, cx, towerH / 2, cz, true, { preset: wallPreset });
+        // Tower upper collar / battlements
+        addShellBox(towerW + 0.28, 0.36, towerW + 0.28, tc, cx, towerH + 0.12, cz, true, { preset: trimPreset });
+        if (tier >= 6) {
+          addShellBox(towerW + 0.14, 0.22, towerW + 0.14, tc, cx, towerH * 0.55, cz, false, { preset: trimPreset });
+        }
+      });
+    }
+
+    // Castle Wall Crenellations / Battlements along all four walls (Tier 4+: Lv.40+)
+    if (tier >= 4) {
+      const merlonSpacing = 1.35;
+      const countX = Math.max(4, Math.floor((W - 1.6) / merlonSpacing));
+      for (let i = 0; i <= countX; i++) {
+        const mx = -(W / 2 - 0.9) + (i / countX) * (W - 1.8);
+        addShellBox(0.62, 0.52, 0.54, wc, mx, H + 0.26, -hd + wallT / 2, true, { preset: wallPreset });
+        if (Math.abs(mx) > doorW / 2 + 0.7) {
+          addShellBox(0.62, 0.52, 0.54, wc, mx, H + 0.26, hd - wallT / 2, true, { preset: wallPreset });
+        }
+      }
+      const countZ = Math.max(3, Math.floor((D - 1.6) / merlonSpacing));
+      for (let i = 0; i <= countZ; i++) {
+        const mz = -(D / 2 - 0.9) + (i / countZ) * (D - 1.8);
+        addShellBox(0.54, 0.52, 0.62, wc, -hw + wallT / 2, H + 0.26, mz, true, { preset: wallPreset });
+        addShellBox(0.54, 0.52, 0.62, wc, hw - wallT / 2, H + 0.26, mz, true, { preset: wallPreset });
+      }
+    }
+    root.add(shellGroup);
+
+    // 4) Interior Furniture: Storage Chest (Left) & Crafting Workbench (Right) + Floor Highlights
     const chestPos = new THREE.Vector3(-hw + 1.55, 0, -hd + 1.35);
     const chestGroup = new THREE.Group();
     chestGroup.position.copy(chestPos);
-    chestGroup.add(makeBox(1.5, 0.85, 0.95, 0x8a572c, 0, 0.52, 0));
-    chestGroup.add(makeBox(1.56, 0.16, 1.0, 0x5c391c, 0, 0.92, 0));
-    chestGroup.add(makeBox(0.28, 0.26, 0.12, 0xe8ba48, 0, 0.72, 0.5, false));
-    // Extra chest on higher levels
+    chestGroup.add(makeBox(1.5, 0.85, 0.95, 0x8a572c, 0, 0.52, 0, true, { preset: 'wood' }));
+    chestGroup.add(makeBox(1.56, 0.16, 1.0, 0x5c391c, 0, 0.92, 0, true, { preset: 'wood' }));
+    // Metallic bands & golden clasp on chest
+    chestGroup.add(makeBox(0.14, 0.88, 1.02, 0x8894a0, -0.52, 0.54, 0, false, { preset: 'metal' }));
+    chestGroup.add(makeBox(0.14, 0.88, 1.02, 0x8894a0, 0.52, 0.54, 0, false, { preset: 'metal' }));
+    chestGroup.add(makeBox(0.28, 0.26, 0.12, 0xf2c552, 0, 0.72, 0.5, false, { preset: 'gold' }));
     if (levelDef.level >= 3) {
-      chestGroup.add(makeBox(1.2, 0.78, 0.85, 0x784a24, 1.45, 0.48, 0));
-      chestGroup.add(makeBox(0.24, 0.22, 0.1, 0xe8ba48, 1.45, 0.68, 0.45, false));
+      chestGroup.add(makeBox(1.2, 0.78, 0.85, 0x784a24, 1.45, 0.48, 0, true, { preset: 'wood' }));
+      chestGroup.add(makeBox(0.24, 0.22, 0.1, 0xf2c552, 1.45, 0.68, 0.45, false, { preset: 'gold' }));
     }
+    // Interactive floor highlight marker for chest
+    const chestMarkerMat = new THREE.MeshStandardMaterial({
+      color: 0xf5c85b,
+      emissive: 0xe6a832,
+      emissiveIntensity: 0.7,
+      transparent: true,
+      opacity: 0.45,
+      roughness: 0.3,
+    });
+    const chestMarker = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.03, 1.35), chestMarkerMat);
+    chestMarker.position.set(0, 0.18, 0.12);
+    chestGroup.add(chestMarker);
     root.add(chestGroup);
 
     const benchPos = new THREE.Vector3(hw - 1.65, 0, -hd + 1.35);
     const benchGroup = new THREE.Group();
     benchGroup.position.copy(benchPos);
-    benchGroup.add(makeBox(1.65, 0.88, 1.0, 0x5c4738, 0, 0.52, 0));
-    benchGroup.add(makeBox(1.72, 0.14, 1.08, 0x7d604b, 0, 0.96, 0));
-    // Blueprint paper + vise on workbench
-    benchGroup.add(makeBox(0.65, 0.04, 0.48, 0x3b78b8, -0.25, 1.05, 0.05, false));
-    benchGroup.add(makeBox(0.32, 0.2, 0.26, 0x8b96a3, 0.45, 1.12, -0.1));
+    benchGroup.add(makeBox(1.65, 0.88, 1.0, 0x5c4738, 0, 0.52, 0, true, { preset: 'wood' }));
+    benchGroup.add(makeBox(1.72, 0.14, 1.08, 0x7d604b, 0, 0.96, 0, true, { preset: 'wood' }));
+    // Glowing cyan blueprint sheet (instantly signals crafting station!)
+    benchGroup.add(makeBox(0.72, 0.04, 0.52, 0x4ba3ff, -0.24, 1.05, 0.05, false, {
+      preset: 'glow',
+      emissive: 0x2b8cff,
+      emissiveIntensity: 1.35,
+    }));
+    // Shiny steel vise & wrench on workbench
+    benchGroup.add(makeBox(0.32, 0.22, 0.26, 0xb8c5d2, 0.48, 1.13, -0.1, true, { preset: 'metal' }));
+    benchGroup.add(makeBox(0.1, 0.06, 0.42, 0xd4dfe8, 0.48, 1.15, 0.18, false, { preset: 'metal' }));
+    // Small glowing desk worklamp on corner of workbench (blooms nicely!)
+    benchGroup.add(makeBox(0.08, 0.48, 0.08, 0x404850, 0.68, 1.24, -0.36, false, { preset: 'metal' }));
+    benchGroup.add(makeBox(0.24, 0.14, 0.22, 0x5a6570, 0.6, 1.5, -0.32, false, { preset: 'paintedMetal' }));
+    benchGroup.add(makeBox(0.18, 0.08, 0.16, 0xffeeb0, 0.6, 1.42, -0.32, false, {
+      preset: 'glow',
+      emissive: 0xffd878,
+      emissiveIntensity: 2.8,
+    }));
+    // Interactive floor highlight marker for workbench
+    const benchMarkerMat = new THREE.MeshStandardMaterial({
+      color: 0x52e88a,
+      emissive: 0x3ad675,
+      emissiveIntensity: 0.9,
+      transparent: true,
+      opacity: 0.5,
+      roughness: 0.3,
+    });
+    const benchMarker = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.03, 1.4), benchMarkerMat);
+    benchMarker.position.set(0, 0.18, 0.12);
+    benchGroup.add(benchMarker);
     root.add(benchGroup);
 
-    // Interior warm light so inside is always clearly visible at night!
-    const interiorLight = new THREE.PointLight(0xffd796, 1.0, W + 4);
-    interiorLight.position.set(0, H - 0.4, 0);
+    // Interior warm light (animated flicker in WorldManager)
+    const interiorLight = new THREE.PointLight(0xffd28a, 1.2, W + 5, 1.5);
+    interiorLight.position.set(0, H - 0.35, 0);
     root.add(interiorLight);
 
-    // 5) Removable Roof Group (Corrugated olive barrack roof just like the video!)
+    // 5) Removable & Fadeable Roof / Castle Keep & Spires Group (auto-hides inside & fades behind!)
     const roofGroup = new THREE.Group();
     const rc = levelDef.roofColor;
     const roofOver = 0.55;
     const rw = W + roofOver * 2;
     const rd = D + roofOver * 2;
-    // Pitched blocky roof steps
-    const steps = 4;
-    for (let i = 0; i < steps; i++) {
-      const frac = i / steps;
-      const layerW = rw * (1 - frac * 0.75);
-      const layerH = 0.36;
-      const col = i % 2 === 0 ? rc : rc + 0x070905;
-      roofGroup.add(makeBox(layerW, layerH, rd, col, 0, H + 0.18 + i * layerH, 0));
-    }
-    // Roof rib stripes (corrugated sheet look from the video)
-    const ribCount = Math.floor(rd / 0.85);
-    for (let r = 0; r < ribCount; r++) {
-      const rz = -rd / 2 + 0.4 + r * (rd / ribCount);
-      roofGroup.add(makeBox(rw * 0.96, 0.08, 0.16, 0x344022, 0, H + 0.38, rz, false));
-    }
-    // Level 5 golden emblem on roof
-    if (levelDef.level >= 5) {
-      roofGroup.add(makeBox(1.2, 0.22, 1.2, 0xe8b848, 0, H + 1.65, 0));
+
+    if (tier < 5) {
+      // Barrack / Fortress stepped pitched roof (Lv.1 -> Lv.49)
+      const steps = 4;
+      for (let i = 0; i < steps; i++) {
+        const frac = i / steps;
+        const layerW = rw * (1 - frac * 0.75);
+        const layerH = 0.36;
+        const col = i % 2 === 0 ? rc : rc + 0x070905;
+        addRoofBox(layerW, layerH, rd, col, 0, H + 0.18 + i * layerH, 0, true, {
+          preset: 'paintedMetal',
+          roughness: 0.42,
+          metalness: 0.52,
+        });
+      }
+      const ribCount = Math.floor(rd / 0.85);
+      for (let r = 0; r < ribCount; r++) {
+        const rz = -rd / 2 + 0.4 + r * (rd / ribCount);
+        addRoofBox(rw * 0.96, 0.08, 0.16, 0x4b583d, 0, H + 0.38, rz, false, { preset: 'metal' });
+      }
+    } else {
+      // Castle Flat Rooftop Terrace + Corner Tower Spires + Multi-Tier Royal Keep (Lv.50 -> Lv.100!)
+      addRoofBox(W - 0.1, 0.32, D - 0.1, tier >= 6 ? 0x8a929c : 0x626970, 0, H + 0.08, 0, true, { preset: 'stone' });
+
+      // 4 Corner Tower Pointed Voxel Spires!
+      const towerW = tier >= 7 ? 1.85 : 1.55;
+      const towerH = H + 1.4 + (tier - 4) * 0.55;
+      const spireSteps = tier >= 8 ? 5 : 4;
+      [[-hw - 0.15, -hd - 0.15], [hw + 0.15, -hd - 0.15], [-hw - 0.15, hd + 0.15], [hw + 0.15, hd + 0.15]].forEach(([cx, cz]) => {
+        for (let s = 0; s < spireSteps; s++) {
+          const frac = s / spireSteps;
+          const sw = (towerW + 0.36) * (1 - frac * 0.76);
+          addRoofBox(sw, 0.48, sw, rc, cx, towerH + 0.48 + s * 0.46, cz, true, {
+            preset: tier >= 8 ? 'gold' : 'paintedMetal',
+          });
+        }
+        // Spire finial (Gold ornament or glowing Sapphire Crystal at Tier 9!)
+        const tipY = towerH + 0.48 + spireSteps * 0.46;
+        addRoofBox(0.24, 0.8, 0.24, 0xffd54f, cx, tipY + 0.25, cz, false, { preset: 'gold' });
+        if (tier >= 9) {
+          addRoofBox(0.42, 0.42, 0.42, 0x5cd4ff, cx, tipY + 0.75, cz, false, {
+            preset: 'glow',
+            emissive: 0x38b6ff,
+            emissiveIntensity: 3.0,
+          });
+        }
+      });
+
+      // Central Castle Keep (2nd Floor at Tier 6+, 3rd Floor Grand Donjon at Tier 8+!)
+      const keepW = W * 0.54;
+      const keepD = D * 0.54;
+      const keepH = tier >= 8 ? 3.2 : 2.3;
+      const keepBaseY = H + 0.24;
+      addRoofBox(keepW, keepH, keepD, wc, 0, keepBaseY + keepH / 2, -0.35, true, { preset: wallPreset });
+      addRoofBox(keepW + 0.28, 0.32, keepD + 0.28, tc, 0, keepBaseY + keepH + 0.12, -0.35, true, { preset: trimPreset });
+      // Keep glowing windows
+      [-keepW * 0.26, keepW * 0.26].forEach((wx) => {
+        addRoofBox(0.42, 0.72, 0.12, 0xffe49c, wx, keepBaseY + keepH * 0.52, -0.35 + keepD / 2 + 0.04, false, {
+          preset: 'glow',
+          emissive: 0xffc855,
+          emissiveIntensity: 2.0,
+        });
+      });
+
+      let topBaseY = keepBaseY + keepH + 0.26;
+      let topW = keepW;
+      let topD = keepD;
+
+      if (tier >= 8) {
+        // 3rd Tier Grand Royal Tower (Lv.80 -> Lv.100!)
+        const t3W = keepW * 0.62;
+        const t3D = keepD * 0.62;
+        const t3H = 2.4;
+        addRoofBox(t3W, t3H, t3D, wc, 0, topBaseY + t3H / 2, -0.35, true, { preset: wallPreset });
+        addRoofBox(t3W + 0.28, 0.3, t3D + 0.28, 0xffd54f, 0, topBaseY + t3H + 0.12, -0.35, true, { preset: 'gold' });
+        topBaseY += t3H + 0.24;
+        topW = t3W;
+        topD = t3D;
+      }
+
+      // Grand Central Castle Spire Roof
+      const mainSpireSteps = tier >= 8 ? 5 : 4;
+      for (let s = 0; s < mainSpireSteps; s++) {
+        const frac = s / mainSpireSteps;
+        addRoofBox(
+          (topW + 0.4) * (1 - frac * 0.78),
+          0.52,
+          (topD + 0.4) * (1 - frac * 0.78),
+          rc,
+          0,
+          topBaseY + 0.24 + s * 0.5,
+          -0.35,
+          true,
+          { preset: tier === 8 ? 'gold' : 'paintedMetal' }
+        );
+      }
+
+      // Royal Crown & Beacon Crystal atop the Grand Castle Keep!
+      const crownY = topBaseY + 0.24 + mainSpireSteps * 0.5;
+      addRoofBox(1.15, 0.34, 1.15, 0xffd54f, 0, crownY + 0.12, -0.35, true, { preset: 'gold' });
+      addRoofBox(0.24, 1.35, 0.24, 0xffd54f, 0, crownY + 0.82, -0.35, false, { preset: 'gold' });
+      if (tier >= 9) {
+        addRoofBox(0.62, 0.62, 0.62, 0x6ee2ff, 0, crownY + 1.62, -0.35, false, {
+          preset: 'glow',
+          emissive: 0x38c2ff,
+          emissiveIntensity: 3.4,
+        });
+      }
     }
     root.add(roofGroup);
 
-    // 6) Tall Base Spotlight Poles (like the video's iconic tall poles casting pools of light at night!)
+    // 6) Tall Base Spotlight Poles (Metallic poles + HDR glowing bulbs for Bloom!)
     const baseLights = [];
+    const baseBulbs = [];
     const poleCoords = [
       [hw + 0.8, hd + 0.7],
       [-hw - 0.8, -hd - 0.7],
@@ -480,33 +1343,47 @@ window.Game = window.Game || {};
     ];
     for (let i = 0; i < levelDef.lightCount; i++) {
       const [px, pz] = poleCoords[i];
-      root.add(makeBox(0.26, 6.2, 0.26, 0x262a2e, px, 3.1, pz));
-      root.add(makeBox(1.1, 0.24, 0.45, 0x343a40, px, 6.2, pz));
-      const bulb = new THREE.Mesh(
-        new THREE.BoxGeometry(0.85, 0.12, 0.32),
-        new THREE.MeshBasicMaterial({ color: 0xffe9a6 })
-      );
+      root.add(makeBox(0.26, 6.2, 0.26, 0x3b424a, px, 3.1, pz, true, { preset: 'metal' }));
+      root.add(makeBox(1.1, 0.24, 0.45, 0x4f5861, px, 6.2, pz, true, { preset: 'paintedMetal' }));
+      const bulbMat = new THREE.MeshStandardMaterial({
+        color: 0xfff0b8,
+        emissive: 0xffd770,
+        emissiveIntensity: 2.8,
+        roughness: 0.2,
+      });
+      const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.14, 0.34), bulbMat);
       bulb.position.set(px, 6.06, pz);
       root.add(bulb);
+      baseBulbs.push(bulbMat);
 
-      const pt = new THREE.PointLight(0xffdfa3, 0.3, 18 + levelDef.level * 2.5);
+      const pt = new THREE.PointLight(0xffdca0, 0.5, 20 + levelDef.level * 2.5, 1.4);
       pt.position.set(px, 5.6, pz);
       root.add(pt);
       baseLights.push(pt);
     }
 
-    // 7) Flag pole on right side (seen in video!)
+    // 7) Flag pole on right side (metallic pole)
     const flagX = hw + 0.85;
     const flagZ = -0.5;
-    root.add(makeBox(0.14, 4.2, 0.14, 0x3a4046, flagX, 2.1, flagZ));
-    root.add(makeBox(1.2, 0.65, 0.08, levelDef.level >= 4 ? 0xd99b38 : 0x3a6b48, flagX + 0.6, 3.8, flagZ));
+    root.add(makeBox(0.14, 4.2, 0.14, 0x8e9ba8, flagX, 2.1, flagZ, true, { preset: 'metal' }));
+    root.add(makeBox(0.22, 0.22, 0.22, 0xe8bc4c, flagX, 4.25, flagZ, false, { preset: 'gold' }));
+    const flagMesh = makeBox(1.2, 0.65, 0.08, levelDef.level >= 4 ? 0xd99b38 : 0x3a6b48, flagX + 0.6, 3.8, flagZ, true, { preset: 'fabric' });
+    root.add(flagMesh);
 
     root.userData = {
+      shellGroup,
       roofGroup,
+      shellMaterials,
+      roofMaterials,
+      occluderMeshes,
       baseLights,
+      baseBulbs,
       interiorLight,
       chestPos,
       benchPos,
+      chestMarkerMat,
+      benchMarkerMat,
+      flagMesh,
       width: W,
       depth: D,
       doorW,
@@ -514,109 +1391,206 @@ window.Game = window.Game || {};
     return root;
   }
 
-  // --- Player-Placed Defenses & Traps ---
-  function createStructureMesh(type) {
+  // --- Player-Placed Defenses & Traps (Supports Lv.1 -> Lv.100 Evolving Castle Rampart Walls!) ---
+  function createStructureMesh(type, wallLevelDef) {
     const g = new THREE.Group();
+    if (wallLevelDef && (type === 'wood_wall' || type === 'stone_wall' || type === 'perimeter_wall')) {
+      const wTier = wallLevelDef.tier || 0;
+      const h = wallLevelDef.height || 1.35;
+      const depth = 0.58 + Math.min(0.42, wTier * 0.045);
+      const mc = wallLevelDef.mainColor;
+      const tc = wallLevelDef.trimColor;
+      const ac = wallLevelDef.accentColor;
+      const mainPreset = wallLevelDef.preset === 'gold' ? 'stone' : wallLevelDef.preset;
+      const trimPreset = wTier >= 6 ? 'gold' : wTier >= 4 ? 'metal' : mainPreset;
+
+      // Main rampart body
+      g.add(makeBox(2.26, h, depth, mc, 0, h / 2, 0, true, { preset: mainPreset }));
+      // Foundation plinth
+      g.add(makeBox(2.34, 0.22, depth + 0.14, tc, 0, 0.11, 0, true, { preset: trimPreset }));
+
+      if (wTier < 2) {
+        // Wood fence rails & posts (Lv.1-19)
+        g.add(makeBox(2.34, 0.18, depth + 0.1, tc, 0, h * 0.78, 0, true, { preset: 'wood' }));
+        g.add(makeBox(0.28, h + 0.2, depth + 0.12, tc, -0.9, (h + 0.2) / 2, 0, true, { preset: 'wood' }));
+        g.add(makeBox(0.28, h + 0.2, depth + 0.12, tc, 0.9, (h + 0.2) / 2, 0, true, { preset: 'wood' }));
+        if (wTier >= 1) {
+          g.add(makeBox(0.34, 0.24, depth + 0.18, ac, -0.9, h * 0.78, 0, false, { preset: 'metal' }));
+          g.add(makeBox(0.34, 0.24, depth + 0.18, ac, 0.9, h * 0.78, 0, false, { preset: 'metal' }));
+        }
+      } else {
+        // Stone / Steel / Castle Rampart Crenellations (Lv.20-100!)
+        g.add(makeBox(0.68, 0.34, depth + 0.08, mc, -0.72, h + 0.17, 0, true, { preset: mainPreset }));
+        g.add(makeBox(0.68, 0.34, depth + 0.08, mc, 0.72, h + 0.17, 0, true, { preset: mainPreset }));
+        g.add(makeBox(2.32, 0.18, depth + 0.12, tc, 0, h - 0.06, 0, true, { preset: trimPreset }));
+      }
+
+      // Steel Defensive Spikes along front/back (Tier 4+: Lv.40+)
+      if (wTier >= 4) {
+        [-0.75, 0, 0.75].forEach((sx) => {
+          g.add(makeBox(0.14, 0.14, depth + 0.45, ac, sx, h * 0.52, 0, false, { preset: 'metal' }));
+        });
+      }
+
+      // Castle Crest / Golden Trim (Tier 6+: Lv.60+)
+      if (wTier >= 6) {
+        g.add(makeBox(0.46, 0.56, depth + 0.14, ac, 0, h * 0.54, 0, false, { preset: wTier >= 8 ? 'gold' : 'paintedMetal' }));
+      }
+
+      // Glowing Royal Energy Guard Bar on Legendary Castle Walls (Tier 8+: Lv.80-100!)
+      if (wTier >= 8) {
+        const glowCol = wTier >= 9 ? 0x4cc9ff : 0xffd25a;
+        g.add(makeBox(2.18, 0.12, depth + 0.16, glowCol, 0, h * 0.82, 0, false, {
+          preset: 'glow',
+          emissive: glowCol,
+          emissiveIntensity: 2.4,
+        }));
+      }
+      return g;
+    }
+
     if (type === 'wood_wall') {
-      g.add(makeBox(2.2, 1.25, 0.55, 0x8f5d32, 0, 0.62, 0));
-      g.add(makeBox(2.3, 0.18, 0.65, 0x6b4322, 0, 1.0, 0));
-      g.add(makeBox(2.3, 0.18, 0.65, 0x6b4322, 0, 0.35, 0));
-      g.add(makeBox(0.28, 1.45, 0.65, 0x784c27, -0.9, 0.72, 0));
-      g.add(makeBox(0.28, 1.45, 0.65, 0x784c27, 0.9, 0.72, 0));
+      g.add(makeBox(2.2, 1.25, 0.55, 0x8f5d32, 0, 0.62, 0, true, { preset: 'wood' }));
+      g.add(makeBox(2.3, 0.18, 0.65, 0x6b4322, 0, 1.0, 0, true, { preset: 'wood' }));
+      g.add(makeBox(2.3, 0.18, 0.65, 0x6b4322, 0, 0.35, 0, true, { preset: 'wood' }));
+      g.add(makeBox(0.28, 1.45, 0.65, 0x784c27, -0.9, 0.72, 0, true, { preset: 'wood' }));
+      g.add(makeBox(0.28, 1.45, 0.65, 0x784c27, 0.9, 0.72, 0, true, { preset: 'wood' }));
+      // Iron brace plates
+      g.add(makeBox(0.32, 0.22, 0.7, 0x9aa6b2, -0.9, 1.0, 0, false, { preset: 'metal' }));
+      g.add(makeBox(0.32, 0.22, 0.7, 0x9aa6b2, 0.9, 1.0, 0, false, { preset: 'metal' }));
     } else if (type === 'stone_wall') {
-      g.add(makeBox(2.25, 1.45, 0.75, 0x747d85, 0, 0.72, 0));
-      g.add(makeBox(0.7, 0.25, 0.8, 0x8c969f, -0.7, 1.52, 0));
-      g.add(makeBox(0.7, 0.25, 0.8, 0x8c969f, 0.7, 1.52, 0));
-      g.add(makeBox(2.3, 0.2, 0.82, 0x5a6269, 0, 0.15, 0));
+      g.add(makeBox(2.25, 1.45, 0.75, 0x747d85, 0, 0.72, 0, true, { preset: 'stone' }));
+      g.add(makeBox(0.7, 0.25, 0.8, 0x8c969f, -0.7, 1.52, 0, true, { preset: 'stone' }));
+      g.add(makeBox(0.7, 0.25, 0.8, 0x8c969f, 0.7, 1.52, 0, true, { preset: 'stone' }));
+      g.add(makeBox(2.3, 0.2, 0.82, 0x5a6269, 0, 0.15, 0, true, { preset: 'metal' }));
     } else if (type === 'spike_trap') {
-      g.add(makeBox(1.8, 0.14, 1.8, 0x6e4b2b, 0, 0.07, 0, false));
+      g.add(makeBox(1.8, 0.14, 1.8, 0x6e4b2b, 0, 0.07, 0, false, { preset: 'wood' }));
       const pts = [-0.55, 0, 0.55];
       for (const sx of pts) {
         for (const sz of pts) {
-          g.add(makeBox(0.16, 0.5, 0.16, 0xc7d1db, sx, 0.32, sz));
+          g.add(makeBox(0.16, 0.5, 0.16, 0xd8e2ec, sx, 0.32, sz, true, { preset: 'metal' }));
         }
       }
     } else if (type === 'bear_trap') {
-      g.add(makeBox(1.1, 0.12, 1.1, 0x5c6670, 0, 0.06, 0, false));
-      g.add(makeBox(0.45, 0.16, 0.45, 0xd44636, 0, 0.12, 0, false));
-      g.add(makeBox(1.0, 0.22, 0.14, 0xbec8d2, 0, 0.18, -0.45));
-      g.add(makeBox(1.0, 0.22, 0.14, 0xbec8d2, 0, 0.18, 0.45));
+      g.add(makeBox(1.1, 0.12, 1.1, 0x6c7782, 0, 0.06, 0, false, { preset: 'metal' }));
+      g.add(makeBox(0.45, 0.16, 0.45, 0xd44636, 0, 0.12, 0, false, { preset: 'paintedMetal' }));
+      g.add(makeBox(1.0, 0.22, 0.14, 0xd4dfe8, 0, 0.18, -0.45, true, { preset: 'metal' }));
+      g.add(makeBox(1.0, 0.22, 0.14, 0xd4dfe8, 0, 0.18, 0.45, true, { preset: 'metal' }));
     } else if (type === 'landmine') {
-      g.add(makeBox(0.85, 0.18, 0.85, 0x525e4b, 0, 0.09, 0, false));
-      const blink = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.12, 0.24),
-        new THREE.MeshBasicMaterial({ color: 0xff4030 })
-      );
-      blink.position.set(0, 0.22, 0);
-      g.add(blink);
+      g.add(makeBox(0.85, 0.18, 0.85, 0x525e4b, 0, 0.09, 0, false, { preset: 'paintedMetal' }));
+      g.add(makeBox(0.24, 0.12, 0.24, 0xff4538, 0, 0.22, 0, false, {
+        preset: 'glow',
+        emissive: 0xff3020,
+        emissiveIntensity: 3.4,
+      }));
     } else if (type === 'turret') {
-      // Base
-      g.add(makeBox(1.1, 0.28, 1.1, 0x454d54, 0, 0.14, 0));
-      g.add(makeBox(0.45, 0.72, 0.45, 0x67727d, 0, 0.62, 0));
-      // Rotating head
+      g.add(makeBox(1.1, 0.28, 1.1, 0x525b63, 0, 0.14, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.45, 0.72, 0.45, 0x808c99, 0, 0.62, 0, true, { preset: 'metal' }));
       const head = new THREE.Group();
       head.position.set(0, 1.15, 0);
-      head.add(makeBox(0.68, 0.45, 0.82, 0x3b76b8, 0, 0, 0));
-      head.add(makeBox(0.16, 0.16, 0.85, 0xc3cfd9, 0, 0.04, 0.65));
-      const sensor = new THREE.Mesh(
-        new THREE.BoxGeometry(0.22, 0.12, 0.1),
-        new THREE.MeshBasicMaterial({ color: 0x52f287 })
-      );
-      sensor.position.set(0, 0.16, 0.42);
-      head.add(sensor);
+      head.add(makeBox(0.68, 0.45, 0.82, 0x3b76b8, 0, 0, 0, true, { preset: 'paintedMetal' }));
+      head.add(makeBox(0.16, 0.16, 0.88, 0xd4dfe8, 0, 0.04, 0.66, true, { preset: 'metal' }));
+      head.add(makeBox(0.22, 0.12, 0.1, 0x52ff92, 0, 0.16, 0.42, false, {
+        preset: 'glow',
+        emissive: 0x3aff80,
+        emissiveIntensity: 3.2,
+      }));
       g.add(head);
       g.userData.turretHead = head;
     }
     return g;
   }
 
-  // --- Ground Loot Drop Mesh (Video's signature glowing green ring + vertical light pillar!) ---
+  // --- Ground Loot Drop Mesh (Rarity-Colored HDR Glowing Ring + Pillar: Green / Blue / Purple / Gold!) ---
   function createLootMesh(itemId) {
     const def = G.ITEMS[itemId];
     const g = new THREE.Group();
+    const rarity = def && def.rarity ? def.rarity : 'common';
     const isRare =
       def &&
       (def.category === 'weapon' ||
         def.category === 'tool' ||
         def.category === 'armor' ||
         def.category === 'attachment');
-    const ringColor = isRare ? 0x55e87a : 0x8be89e;
-    const beamColor = isRare ? 0x6aff93 : 0xc8ffd4;
 
-    // Ground ring
-    const ringGeo = new THREE.RingGeometry(0.38, 0.52, 16);
-    const ringMat = new THREE.MeshBasicMaterial({
+    let ringColor = isRare ? 0x55ff88 : 0x8effa8;
+    let beamColor = isRare ? 0x72ff9e : 0xc8ffd8;
+    let beamHeight = isRare ? 2.5 : 1.6;
+    let beamIntensity = isRare ? 2.0 : 1.3;
+
+    if (rarity === 'legendary') {
+      ringColor = 0xffd54f;
+      beamColor = 0xffe066;
+      beamHeight = 5.2;
+      beamIntensity = 3.4;
+    } else if (rarity === 'epic') {
+      ringColor = 0xc864ff;
+      beamColor = 0xd98aff;
+      beamHeight = 4.0;
+      beamIntensity = 2.8;
+    } else if (rarity === 'rare') {
+      ringColor = 0x4cc9ff;
+      beamColor = 0x78dcff;
+      beamHeight = 3.2;
+      beamIntensity = 2.4;
+    }
+
+    const ringGeo = new THREE.RingGeometry(0.38, rarity === 'legendary' ? 0.64 : 0.54, 16);
+    const ringMat = new THREE.MeshStandardMaterial({
       color: ringColor,
+      emissive: ringColor,
+      emissiveIntensity: beamIntensity + 0.4,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.88,
+      opacity: 0.92,
+      roughness: 0.2,
     });
     const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.07;
     g.add(ring);
 
-    // Subtle vertical light beam
-    const beamGeo = new THREE.CylinderGeometry(0.08, 0.24, isRare ? 2.4 : 1.5, 8, 1, true);
-    const beamMat = new THREE.MeshBasicMaterial({
+    const beamGeo = new THREE.CylinderGeometry(
+      rarity === 'legendary' ? 0.14 : 0.08,
+      rarity === 'legendary' ? 0.36 : 0.25,
+      beamHeight,
+      8,
+      1,
+      true
+    );
+    const beamMat = new THREE.MeshStandardMaterial({
       color: beamColor,
+      emissive: beamColor,
+      emissiveIntensity: beamIntensity,
       transparent: true,
-      opacity: isRare ? 0.28 : 0.16,
+      opacity: rarity === 'legendary' ? 0.48 : rarity === 'epic' ? 0.4 : isRare ? 0.34 : 0.2,
       side: THREE.DoubleSide,
       depthWrite: false,
+      roughness: 0.2,
     });
     const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.y = isRare ? 1.2 : 0.78;
+    beam.position.y = beamHeight * 0.5;
     g.add(beam);
 
-    // Floating voxel package
     const colInt = def ? parseInt(def.color.replace('#', '0x'), 16) : 0xcccccc;
-    const box = new THREE.Mesh(
-      new THREE.BoxGeometry(isRare ? 0.52 : 0.38, isRare ? 0.34 : 0.34, isRare ? 0.52 : 0.38),
-      new THREE.MeshLambertMaterial({ color: colInt })
+    const isMetallicDrop =
+      def &&
+      (def.category === 'weapon' ||
+        def.category === 'tool' ||
+        def.category === 'attachment' ||
+        def.id === 'scrap' ||
+        def.id === 'electronics');
+    const box = makeBox(
+      isRare ? 0.52 : 0.38,
+      0.34,
+      isRare ? 0.52 : 0.38,
+      colInt,
+      0,
+      0.38,
+      0,
+      true,
+      { preset: isMetallicDrop ? 'metal' : 'matte' }
     );
-    box.position.y = 0.38;
-    box.castShadow = true;
     g.add(box);
 
     g.userData = { box, ring, beam };
@@ -624,7 +1598,10 @@ window.Game = window.Game || {};
   }
 
   G.Voxels = {
+    getMat,
     makeBox,
+    setZombieHitFlash,
+    setPlayerInfectedVisual,
     createGroundMesh,
     createPlayerMesh,
     updatePlayerHeldMesh,

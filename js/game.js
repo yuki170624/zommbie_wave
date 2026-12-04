@@ -14,6 +14,7 @@ window.Game = window.Game || {};
       this.net = new G.NetManager(this);
       this.ui = null; // linked from ui.js
       this.nextZombieId = 1;
+      this.saveKey = 'vbd26_save_v1';
 
       this.state = 'title'; // 'title' | 'playing' | 'paused' | 'gameover'
       this.modalOpen = null; // null | 'inventory' | 'chest' | 'workbench'
@@ -36,17 +37,26 @@ window.Game = window.Game || {};
         reloadingSlot: -1,
         swingTimer: 0,
         muzzleTimer: 0,
+        recoilAmount: 0,
+        recoilSpread: 0,
+        recoilKickYaw: 0,
+        isAiming: false,
         invulnTimer: 0,
         insideHouse: false,
+        infected: false,
+        infectedTimer: 0,
+        infectedAttackCooldown: 0,
+        deadRespawnTimer: 0,
       };
 
-      // House state
+      // House & Perimeter Wall state (Lv.1 -> Lv.100!)
       this.house = {
         levelIndex: 0,
         hp: G.HOUSE_LEVELS[0].maxHp,
         maxHp: G.HOUSE_LEVELS[0].maxHp,
         hitFlash: 0,
       };
+      this.wallLevel = 0; // 0 = not built yet, 1..100 = perimeter rampart level
 
       // Wave & Score state
       this.wave = 1;
@@ -110,6 +120,7 @@ window.Game = window.Game || {};
         }
 
         if (this.state !== 'playing') return;
+        if (this.player.infected || this.player.deadRespawnTimer > 0) return;
 
         if (code === 'Tab' || code === 'KeyI') {
           e.preventDefault();
@@ -168,13 +179,17 @@ window.Game = window.Game || {};
         if (this.ui) this.ui.updateReticle(e.clientX, e.clientY);
       });
 
-      this.canvas.addEventListener('mousedown', (e) => {
+      window.addEventListener('mousedown', (e) => {
         G.sound.init();
         if (this.state !== 'playing' || this.modalOpen) return;
+        if (this.player.infected || this.player.deadRespawnTimer > 0) return;
+        // Ignore clicks on HUD buttons (like Mute / Room Code Copy)
+        if (e.target && e.target.closest && e.target.closest('button, input, a, .voxel-panel')) return;
         if (e.button === 0) {
           this.mouse.downLeft = true;
           this.mouse.justPressedLeft = true;
         } else if (e.button === 2) {
+          e.preventDefault();
           this.mouse.downRight = true;
           this.handleRightClickAction();
         }
@@ -185,14 +200,25 @@ window.Game = window.Game || {};
         if (e.button === 2) this.mouse.downRight = false;
       });
 
+      window.addEventListener('blur', () => {
+        this.keys = {};
+        this.mouse.downLeft = false;
+        this.mouse.downRight = false;
+        this.mouse.justPressedLeft = false;
+        this.player.isAiming = false;
+      });
+
       window.addEventListener('contextmenu', (e) => {
-        if (e.target === this.canvas) e.preventDefault();
+        if (this.state === 'playing' && !this.modalOpen) {
+          e.preventDefault();
+        }
       });
 
       window.addEventListener(
         'wheel',
         (e) => {
           if (this.state !== 'playing' || this.modalOpen) return;
+          if (this.player.infected || this.player.deadRespawnTimer > 0) return;
           const dir = e.deltaY > 0 ? 1 : -1;
           const next = (this.inv.selectedHotbar + dir + this.inv.hotbarSize) % this.inv.hotbarSize;
           this.selectHotbar(next);
@@ -225,19 +251,76 @@ window.Game = window.Game || {};
       this.player.fireCooldown = 0;
       this.player.reloadTimer = 0;
       this.player.swingTimer = 0;
+      this.player.recoilAmount = 0;
+      this.player.recoilSpread = 0;
+      this.player.recoilKickYaw = 0;
+      this.player.isAiming = false;
       this.player.insideHouse = false;
+      this.player.infected = false;
+      this.player.infectedTimer = 0;
+      this.player.infectedAttackCooldown = 0;
+      this.player.deadRespawnTimer = 0;
+      if (this.player.mesh) {
+        this.player.mesh.visible = true;
+        G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
+      }
 
-      // Reset house
+      // Reset house & walls
       this.house.levelIndex = 0;
       this.house.maxHp = G.HOUSE_LEVELS[0].maxHp;
       this.house.hp = this.house.maxHp;
       this.house.hitFlash = 0;
+      this.wallLevel = 0;
 
       // Reset waves
       this.wave = 1;
       this.isNight = false;
       this.wavePhase = 'prep';
       this.prepTimer = 6.0;
+      if (typeof location !== 'undefined' && location.search.indexOf('night=1') !== -1) {
+        this.wave = 2;
+        this.isNight = true;
+        this.prepTimer = 2.0;
+        this.world.setNightMode(true);
+        this.world.nightFactor = 1.0;
+      }
+      if (typeof location !== 'undefined' && location.search.indexOf('castle=1') !== -1) {
+        // Quick preview mode for Lv.100 Royal Castle & Walls!
+        this.house.levelIndex = 99;
+        this.house.maxHp = G.HOUSE_LEVELS[99].maxHp;
+        this.house.hp = this.house.maxHp;
+        this.inv.expandChest(G.HOUSE_LEVELS[99].chestSlots);
+        this.world.buildHouse(99);
+        this.wallLevel = 100;
+        this.world.buildPerimeterWalls('stone_wall', 100);
+        this.player.z = this.world.houseBounds.hd + 5.5;
+        this.inv.hotbar[0] = G.createItemInstance('rifle', 1);
+        this.inv.hotbar[0].upgradeLv = 100;
+        this.inv.hotbar[0].ammo = this.inv.getWeaponStats(this.inv.hotbar[0]).magSize;
+        this.inv.hotbar[1] = G.createItemInstance('flamethrower', 1);
+        this.inv.hotbar[1].upgradeLv = 50;
+        this.inv.hotbar[1].ammo = this.inv.getWeaponStats(this.inv.hotbar[1]).magSize;
+        this.inv.hotbar[2] = G.createItemInstance('rpg', 1);
+        this.inv.hotbar[2].upgradeLv = 50;
+        this.inv.hotbar[2].ammo = this.inv.getWeaponStats(this.inv.hotbar[2]).magSize;
+        this.inv.hotbar[3] = G.createItemInstance('railgun', 1);
+        this.inv.hotbar[3].upgradeLv = 50;
+        this.inv.hotbar[3].ammo = this.inv.getWeaponStats(this.inv.hotbar[3]).magSize;
+        this.inv.equip.head = G.createItemInstance('light_helmet', 1);
+        this.inv.equip.head.upgradeLv = 100;
+        this.inv.equip.body = G.createItemInstance('vest', 1);
+        this.inv.equip.body.upgradeLv = 100;
+        this.inv.addItem('ammo_rifle', 500);
+        this.inv.addItem('ammo_fuel', 500);
+        this.inv.addItem('ammo_rocket', 60);
+        this.inv.addItem('ammo_energy', 80);
+        this.inv.addItem('wood', 5000);
+        this.inv.addItem('stone', 5000);
+        this.inv.addItem('scrap', 5000);
+        this.inv.addItem('electronics', 2000);
+        this.inv.addItem('gunpowder', 2000);
+        this.syncPlayerMaxHp(true);
+      }
       this.spawnQueue = [];
       this.kills = 0;
       this.score = 0;
@@ -250,6 +333,322 @@ window.Game = window.Game || {};
       this.ui.onGameStart();
       this.ui.pushNotice('サバイバル開始！ゾンビから家を守り抜け', 'info');
       this.ui.pushNotice('家の南口から中に入り、チェストや作業台を使えます', 'info');
+
+      // Optional verification URL hooks (zero effect during normal play)
+      if (typeof location !== 'undefined' && location.search.indexOf('infect=1') !== -1) {
+        this.player.z = 7.2;
+        this.infectPlayer(30.0, true);
+      }
+      if (typeof location !== 'undefined' && location.search.indexOf('infect_ally=1') !== -1) {
+        this.net.clearAllPeers();
+        this.net.upsertPeer('ally_demo', '隊員B', {
+          x: 2.1,
+          z: 5.4,
+          yaw: -1.5,
+          hp: 50,
+          maxHp: 100,
+          infected: true,
+          infectedTimer: 30,
+          respawning: false,
+          respawnLeft: 0,
+        });
+        const demo = this.net.peers.get('ally_demo');
+        if (demo) {
+          demo.isTestDummy = true;
+          demo.respawnFloat = 0;
+        }
+      }
+      if (typeof location !== 'undefined' && location.search.indexOf('loot=1') !== -1) {
+        this.spawnDrop('wood', 8, -2.6, 6.2);
+        this.spawnDrop('stone', 5, -2.2, 6.4);
+        this.spawnDrop('ammo_rifle', 24, 1.5, 5.6);
+        this.spawnDrop('medkit', 1, 2.8, 6.4);
+        this.spawnDrop('shotgun', 1, -0.5, 7.6);
+        this.spawnDrop('rpg', 1, 2.2, 7.8);
+      }
+      if (typeof location !== 'undefined' && location.search.indexOf('turret_test=1') !== -1) {
+        this.wallLevel = 20;
+        this.world.buildPerimeterWalls('stone_wall', 20);
+        this.inv.hotbar[3] = G.createItemInstance('turret', 4);
+        this.inv.addItem('turret', 2);
+        this.selectHotbar(3);
+        this.prepTimer = 1.5;
+      }
+      if (typeof location !== 'undefined' && location.search.indexOf('wall_test=1') !== -1) {
+        this.wallLevel = 20;
+        this.world.buildPerimeterWalls('stone_wall', 20);
+        this.inv.hotbar[0] = G.createItemInstance('rifle', 1);
+        this.inv.hotbar[1] = G.createItemInstance('flamethrower', 1);
+        this.inv.hotbar[2] = G.createItemInstance('rpg', 1);
+        this.inv.hotbar[3] = G.createItemInstance('railgun', 1);
+        this.inv.hotbar[4] = G.createItemInstance('shotgun', 1);
+        this.inv.hotbar[5] = G.createItemInstance('knife', 1);
+        this.inv.addItem('ammo_rifle', 300);
+        this.inv.addItem('ammo_fuel', 300);
+        this.inv.addItem('ammo_rocket', 20);
+        this.inv.addItem('ammo_energy', 30);
+        this.inv.addItem('ammo_shell', 60);
+        this.player.x = 4.6;
+        this.player.z = 0.0;
+        this.prepTimer = 999;
+        // Place stationary-ish test zombies just outside the East perimeter wall (wall is at x = ~6.15)
+        this.spawnZombie('brute');
+        const tz = this.zombies[this.zombies.length - 1];
+        if (tz) {
+          tz.x = 7.6;
+          tz.z = 0.0;
+          tz.speed = 0.01;
+          tz.hp = 500;
+          tz.maxHp = 500;
+          tz.mesh.position.set(tz.x, 0, tz.z);
+        }
+        this.selectHotbar(1); // Start with Flamethrower selected!
+      }
+    }
+
+    // --- Save / Load System (localStorage persistence for interrupting & resuming!) ---
+    getSaveMeta() {
+      try {
+        const raw = localStorage.getItem(this.saveKey);
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        if (!data || !data.house || !data.inv) return null;
+        return {
+          savedAt: data.savedAt || Date.now(),
+          playerName: data.playerName || '兵士',
+          wave: data.wave || 1,
+          houseLv: (data.house.levelIndex || 0) + 1,
+          wallLv: data.wallLevel || 0,
+          kills: data.kills || 0,
+          score: data.score || 0,
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    deleteSave() {
+      try {
+        localStorage.removeItem(this.saveKey);
+      } catch {}
+      if (this.ui) this.ui.renderSaveUI();
+    }
+
+    saveGame(silent) {
+      if (this.state !== 'playing' && this.state !== 'paused') return false;
+      try {
+        const payload = {
+          version: 1,
+          savedAt: Date.now(),
+          playerName: this.playerName,
+          player: {
+            x: +this.player.x.toFixed(2),
+            z: +this.player.z.toFixed(2),
+            yaw: +this.player.yaw.toFixed(2),
+            hp: Math.ceil(this.player.hp),
+            maxHp: this.player.maxHp,
+          },
+          inv: {
+            hotbar: this.inv.hotbar,
+            bag: this.inv.bag,
+            equip: this.inv.equip,
+            chest: this.inv.chest,
+            selectedHotbar: this.inv.selectedHotbar,
+          },
+          house: {
+            levelIndex: this.house.levelIndex,
+            hp: Math.ceil(this.house.hp),
+            maxHp: this.house.maxHp,
+          },
+          wallLevel: this.wallLevel || 0,
+          wave: this.wave,
+          isNight: this.isNight,
+          wavePhase: this.wavePhase,
+          prepTimer: +this.prepTimer.toFixed(1),
+          spawnQueue: this.spawnQueue.slice(),
+          kills: this.kills,
+          score: this.score,
+          droppedAxeOnce: this.droppedAxeOnce,
+          droppedPickOnce: this.droppedPickOnce,
+          structures: this.world.structures.map((s) => ({
+            itemId: s.itemId,
+            x: +s.x.toFixed(2),
+            z: +s.z.toFixed(2),
+            rotY: +s.rotY.toFixed(3),
+            hp: Math.ceil(s.hp),
+            maxHp: s.maxHp,
+            wallLevel: s.wallLevel || 0,
+            isPerimeter: !!s.isPerimeter,
+          })),
+          zombies: this.zombies
+            .filter((z) => !z.dead)
+            .map((z) => ({
+              typeId: z.typeId,
+              x: +z.x.toFixed(2),
+              z: +z.z.toFixed(2),
+              hp: Math.ceil(z.hp),
+              maxHp: z.maxHp,
+            })),
+          drops: this.drops.map((d) => ({
+            id: d.id,
+            itemId: d.itemId,
+            count: d.count,
+            x: +d.x.toFixed(2),
+            z: +d.z.toFixed(2),
+          })),
+        };
+        localStorage.setItem(this.saveKey, JSON.stringify(payload));
+        if (!silent && this.ui) {
+          this.ui.pushNotice(
+            `セーブ完了！（Wave ${this.wave} ・ 拠点 Lv.${this.house.levelIndex + 1}）`,
+            'good'
+          );
+        }
+        return true;
+      } catch (err) {
+        if (!silent && this.ui) {
+          this.ui.pushNotice('セーブに失敗しました（ストレージ容量を確認してください）', 'warn');
+        }
+        return false;
+      }
+    }
+
+    loadSavedGame(callsignOverride, isOnlineHost) {
+      let data;
+      try {
+        const raw = localStorage.getItem(this.saveKey);
+        if (!raw) return false;
+        data = JSON.parse(raw);
+      } catch {
+        return false;
+      }
+      if (!data || !data.house || !data.inv) return false;
+
+      G.sound.init();
+      if (!isOnlineHost && this.net.isOnline()) {
+        this.net.disconnect();
+      }
+
+      this.playerName = (callsignOverride || data.playerName || '兵士').trim() || '兵士';
+      this.inv.reset();
+      this.world.resetWorld();
+
+      // Clear zombies & drops
+      this.zombies.forEach((z) => this.world.scene.remove(z.mesh));
+      this.zombies = [];
+      this.drops.forEach((d) => this.world.scene.remove(d.mesh));
+      this.drops = [];
+
+      // Restore house
+      const lvIdx = Math.max(0, Math.min(G.HOUSE_LEVELS.length - 1, data.house.levelIndex || 0));
+      const hDef = G.HOUSE_LEVELS[lvIdx];
+      this.house.levelIndex = lvIdx;
+      this.house.maxHp = hDef.maxHp;
+      this.house.hp = Math.max(1, Math.min(hDef.maxHp, data.house.hp || hDef.maxHp));
+      this.house.hitFlash = 0;
+      this.world.buildHouse(lvIdx);
+
+      // Restore inventory & chest
+      if (Array.isArray(data.inv.hotbar)) {
+        for (let i = 0; i < this.inv.hotbarSize; i++) {
+          this.inv.hotbar[i] = data.inv.hotbar[i] || null;
+        }
+      }
+      if (Array.isArray(data.inv.bag)) {
+        for (let i = 0; i < this.inv.bagSize; i++) {
+          this.inv.bag[i] = data.inv.bag[i] || null;
+        }
+      }
+      if (data.inv.equip) {
+        this.inv.equip.head = data.inv.equip.head || null;
+        this.inv.equip.body = data.inv.equip.body || null;
+      }
+      this.inv.expandChest(hDef.chestSlots);
+      if (Array.isArray(data.inv.chest)) {
+        for (let i = 0; i < Math.min(this.inv.chest.length, data.inv.chest.length); i++) {
+          this.inv.chest[i] = data.inv.chest[i] || null;
+        }
+      }
+      this.inv.selectedHotbar = Math.max(0, Math.min(this.inv.hotbarSize - 1, data.inv.selectedHotbar || 0));
+
+      // Restore structures & perimeter wall level
+      this.wallLevel = data.wallLevel || 0;
+      if (Array.isArray(data.structures)) {
+        data.structures.forEach((s) => {
+          const st = this.world.placeStructure(s.itemId, s.x, s.z, s.rotY, s.wallLevel || 0);
+          if (st) {
+            if (s.hp !== undefined) st.hp = Math.min(st.maxHp, s.hp);
+            if (s.isPerimeter) st.isPerimeter = true;
+          }
+        });
+      }
+
+      // Restore player state
+      this.player.x = data.player ? data.player.x : 0;
+      this.player.z = data.player ? data.player.z : this.world.houseBounds.hd + 2.5;
+      this.player.yaw = data.player ? data.player.yaw : 0;
+      this.syncPlayerMaxHp(false);
+      this.player.hp = Math.max(1, Math.min(this.player.maxHp, data.player ? data.player.hp : this.player.maxHp));
+      this.player.fireCooldown = 0;
+      this.player.reloadTimer = 0;
+      this.player.swingTimer = 0;
+      this.player.recoilAmount = 0;
+      this.player.recoilSpread = 0;
+      this.player.recoilKickYaw = 0;
+      this.player.isAiming = false;
+      this.player.infected = false;
+      this.player.infectedTimer = 0;
+      this.player.infectedAttackCooldown = 0;
+      this.player.deadRespawnTimer = 0;
+      if (this.player.mesh) {
+        this.player.mesh.visible = true;
+        G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
+      }
+      this.player.insideHouse = this.world.isPointInsideHouse(this.player.x, this.player.z);
+      this.world.setHouseRoofHidden(this.player.insideHouse);
+
+      // Restore wave, lighting, score & active zombies/drops
+      this.wave = Math.max(1, data.wave || 1);
+      this.isNight = !!data.isNight;
+      this.world.setNightMode(this.isNight);
+      this.world.nightFactor = this.isNight ? 1.0 : 0.0;
+      this.wavePhase = data.wavePhase || 'prep';
+      this.prepTimer = data.prepTimer !== undefined ? data.prepTimer : 15.0;
+      this.spawnQueue = Array.isArray(data.spawnQueue) ? data.spawnQueue.slice() : [];
+      this.kills = data.kills || 0;
+      this.score = data.score || 0;
+      this.droppedAxeOnce = !!data.droppedAxeOnce;
+      this.droppedPickOnce = !!data.droppedPickOnce;
+
+      if (Array.isArray(data.zombies)) {
+        data.zombies.forEach((sz) => {
+          this.spawnZombie(sz.typeId);
+          const z = this.zombies[this.zombies.length - 1];
+          if (z) {
+            z.x = sz.x;
+            z.z = sz.z;
+            z.hp = Math.max(1, sz.hp);
+            if (sz.maxHp) z.maxHp = sz.maxHp;
+            z.mesh.position.set(z.x, 0, z.z);
+          }
+        });
+      }
+
+      if (Array.isArray(data.drops)) {
+        data.drops.forEach((d) => {
+          this.spawnDrop(d.itemId, d.count, d.x, d.z, d.id, true);
+        });
+      }
+
+      this.syncPlayerVisuals();
+      this.state = 'playing';
+      this.modalOpen = null;
+      this.ui.onGameStart();
+      this.ui.pushNotice(
+        `セーブデータを再開しました！（Wave ${this.wave} ・ 拠点 Lv.${lvIdx + 1}）`,
+        'good'
+      );
+      return true;
     }
 
     selectHotbar(index) {
@@ -261,7 +660,19 @@ window.Game = window.Game || {};
       this.ui.renderAmmoPanel();
     }
 
+    syncPlayerMaxHp(healGain) {
+      const newMax = this.inv.getPlayerMaxHp();
+      const diff = newMax - this.player.maxHp;
+      this.player.maxHp = newMax;
+      if (healGain && diff > 0) {
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + diff);
+      } else if (this.player.hp > this.player.maxHp) {
+        this.player.hp = this.player.maxHp;
+      }
+    }
+
     syncPlayerVisuals() {
+      this.syncPlayerMaxHp(true);
       const m = this.player.mesh;
       if (!m) return;
       G.Voxels.updatePlayerHeldMesh(m, this.inv.getSelectedItem());
@@ -290,23 +701,250 @@ window.Game = window.Game || {};
       this.ui.closeModal();
     }
 
+    // --- Zombie Infection, Cure by Ally Medkit, & 60s House Respawn System ---
+    computeInfectionChance(sourceType) {
+      const zDef = G.ZOMBIE_TYPES[sourceType];
+      const baseChance =
+        sourceType === 'infected_player'
+          ? 0.12
+          : zDef && zDef.infectChance !== undefined
+            ? zDef.infectChance
+            : 0.05;
+      // Stronger waves increase infection risk!
+      const waveBonus = Math.min(0.32, (Math.max(1, this.wave) - 1) * 0.012);
+      const rawChance = Math.min(0.65, baseChance + waveBonus);
+      // Higher armor level lowers infection probability (up to 88% reduction)!
+      const resist = this.inv ? this.inv.getInfectionResistance() : 0;
+      return Math.max(0.005, rawChance * (1 - resist));
+    }
+
+    infectPlayer(durationSec, forceTest) {
+      // Strictly disabled in Solo mode (or when alone without co-op allies)!
+      const isOnlineCoop = this.net && this.net.isOnline() && this.getPlayerCount() >= 2;
+      if (!forceTest && !isOnlineCoop) return;
+      if (this.player.infected || this.player.deadRespawnTimer > 0) return;
+      this.player.infected = true;
+      this.player.infectedTimer = durationSec || 30.0;
+      this.player.infectedAttackCooldown = 0.45;
+      this.player.reloadTimer = 0;
+      this.keys = {};
+      this.mouse.downLeft = false;
+      this.mouse.downRight = false;
+      this.mouse.justPressedLeft = false;
+      if (this.modalOpen) this.closeModal();
+      this.world.updatePlacementGhost(null);
+      if (this.player.mesh) {
+        G.Voxels.setPlayerInfectedVisual(this.player.mesh, true);
+      }
+      G.sound.playInfect();
+      this.world.addCameraShake(0.42);
+      this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0x70e040, 2.8, 0.38);
+      this.world.spawnParticles(this.player.x, 1.2, this.player.z, 0x67cc3a, 18, 4.5, 0.18);
+      if (this.ui) {
+        this.ui.pushNotice('☣ ゾンビウイルスに感染！30秒間、仲間や家を勝手に攻撃してしまう！', 'warn');
+        this.ui.renderStatusHUD();
+      }
+      if (this.net && this.net.isOnline()) {
+        this.net.sendAction('peer_infected', { name: this.playerName });
+      }
+    }
+
+    curePlayerInfection(mode, healerName) {
+      if (!this.player.infected) return;
+      this.player.infected = false;
+      this.player.infectedTimer = 0;
+      if (this.player.mesh) {
+        G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
+      }
+      if (mode === 'medkit') {
+        const bonus = Math.max(25, Math.round(this.player.maxHp * 0.3));
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + bonus);
+      }
+      G.sound.playCure();
+      this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0x4ef59c, 2.8, 0.4);
+      this.world.spawnParticles(this.player.x, 1.25, this.player.z, 0x6effb8, 22, 4.8, 0.16);
+      if (this.ui) {
+        if (mode === 'medkit') {
+          this.ui.pushNotice(`${healerName || '仲間'}が回復薬を飲ませてくれて感染が治った！`, 'good');
+        } else {
+          this.ui.pushNotice('30秒が経過し、ウイルスが鎮静して人間の意識を取り戻した！', 'good');
+        }
+        this.ui.renderStatusHUD();
+      }
+    }
+
+    startInfectedRespawn(killerName) {
+      this.player.infected = false;
+      this.player.infectedTimer = 0;
+      this.player.hp = 0;
+      this.player.deadRespawnTimer = 60.0;
+      this.keys = {};
+      this.mouse.downLeft = false;
+      this.mouse.downRight = false;
+      if (this.modalOpen) this.closeModal();
+      if (this.player.mesh) {
+        G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
+        this.player.mesh.visible = false;
+      }
+      G.sound.playHit(true);
+      this.world.addCameraShake(0.5);
+      this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0xff5242, 3.0, 0.4);
+      this.world.spawnParticles(this.player.x, 1.0, this.player.z, 0xc41e18, 20, 5.2, 0.18);
+      if (this.ui) {
+        this.ui.pushNotice(
+          `${killerName || '仲間'}に鎮圧された！ 60秒後に家から復活します`,
+          'warn'
+        );
+        this.ui.renderStatusHUD();
+      }
+      if (this.net && this.net.isOnline()) {
+        this.net.sendAction('peer_killed_respawn', {
+          name: this.playerName,
+          killerName: killerName || '仲間',
+        });
+      }
+    }
+
+    respawnPlayerAtHouse() {
+      this.player.deadRespawnTimer = 0;
+      this.player.infected = false;
+      this.player.infectedTimer = 0;
+      this.player.x = 0;
+      this.player.z = 0.2;
+      this.player.yaw = 0;
+      this.player.hp = this.player.maxHp;
+      this.player.invulnTimer = 3.0;
+      this.player.insideHouse = true;
+      this.world.setHouseRoofHidden(true);
+      if (this.player.mesh) {
+        G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
+        this.player.mesh.visible = true;
+      }
+      G.sound.playRespawn();
+      this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0x6ee2ff, 3.2, 0.45);
+      this.world.spawnParticles(this.player.x, 1.2, this.player.z, 0xffe484, 24, 5.0, 0.18);
+      if (this.ui) {
+        this.ui.pushNotice('家から復活しました！ 拠点防衛に戻ろう！', 'good');
+        this.ui.renderStatusHUD();
+      }
+    }
+
+    findNearbyInfectedPeer(maxDist) {
+      if (this.player.infected || this.player.deadRespawnTimer > 0) return null;
+      if (!this.net || this.net.peers.size === 0) return null;
+      let best = null;
+      let bestD = maxDist || 3.3;
+      for (const peer of this.net.peers.values()) {
+        if (!peer.infected || peer.respawning) continue;
+        const d = Math.hypot(peer.x - this.player.x, peer.z - this.player.z);
+        if (d <= bestD) {
+          bestD = d;
+          best = peer;
+        }
+      }
+      return best;
+    }
+
+    tryCureInfectedPeer(peer) {
+      if (!peer || !peer.infected || peer.respawning) return false;
+      if (!this.inv.consumeItem('medkit', 1, false)) {
+        this.ui.pushNotice('治療には「回復薬」が必要です！（作業台でクラフト可能）', 'warn');
+        return false;
+      }
+      G.sound.playCure();
+      this.world.spawnShockwaveRing(peer.x, 0.2, peer.z, 0x4ef59c, 2.8, 0.4);
+      this.world.spawnParticles(peer.x, 1.2, peer.z, 0x6effb8, 22, 4.8, 0.16);
+      this.ui.pushNotice(`${peer.name} に回復薬を飲ませて感染を治療した！`, 'good');
+      this.ui.renderHotbar();
+      this.ui.renderAmmoPanel();
+      if (peer.isTestDummy) {
+        peer.infected = false;
+        peer.infectedTimer = 0;
+        G.Voxels.setPlayerInfectedVisual(peer.mesh, false);
+        if (peer.labelEl) {
+          peer.labelEl.classList.remove('infected');
+          peer.labelEl.textContent = peer.name;
+        }
+      } else if (this.net && this.net.isOnline()) {
+        this.net.sendAction('cure_peer', { targetId: peer.id, healerName: this.playerName });
+      }
+      return true;
+    }
+
+    damageInfectedPeer(peer, amount, knockX, knockZ, hitKind) {
+      if (!peer || !peer.infected || peer.respawning) return;
+      const dmg = Math.max(1, Math.round(amount));
+      const sparkCol =
+        hitKind === 'plasma'
+          ? 0x6ee2ff
+          : hitKind === 'blast' || hitKind === 'flame'
+            ? 0xffa638
+            : 0xffe88c;
+      this.world.spawnDirectionalSpray(peer.x, 1.15, peer.z, -(knockX || 0), -(knockZ || 0), sparkCol, 4, 4.5, 0.1, true);
+      this.world.spawnDirectionalSpray(peer.x, 1.1, peer.z, knockX || 0, knockZ || 0, 0xc41e18, 7, 5.2, 0.14, false);
+
+      let killed = false;
+      if (peer.isTestDummy) {
+        peer.hp = Math.max(0, (peer.hp || 50) - dmg);
+        killed = peer.hp <= 0;
+        if (killed) {
+          peer.infected = false;
+          peer.respawning = true;
+          peer.respawnFloat = 60.0;
+          peer.respawnLeft = 60;
+          peer.mesh.visible = false;
+          G.Voxels.setPlayerInfectedVisual(peer.mesh, false);
+          this.world.spawnShockwaveRing(peer.x, 0.2, peer.z, 0xff5242, 2.6, 0.36);
+          this.world.spawnParticles(peer.x, 1.0, peer.z, 0xc41e18, 18, 5.0, 0.18);
+          this.ui.pushNotice(`感染した ${peer.name} を撃破！ 60秒後に家から復活します`, 'warn');
+        }
+      } else {
+        const estHp = (peer.hp || 100) - dmg;
+        killed = estHp <= 0;
+        peer.hp = Math.max(0, estHp);
+        if (this.net && this.net.isOnline()) {
+          this.net.sendAction('damage_infected_peer', {
+            targetId: peer.id,
+            damage: dmg,
+            killerName: this.playerName,
+            hitKind: hitKind || 'bullet',
+          });
+        }
+      }
+
+      G.sound.playHit(killed);
+      if (this.ui) {
+        if (this.ui.flashHitMarker) this.ui.flashHitMarker(killed);
+        if (this.ui.spawnDamageNumber) {
+          this.ui.spawnDamageNumber(peer.x, 1.9, peer.z, dmg, hitKind, killed);
+        }
+      }
+    }
+
     handleInteract() {
+      // 0) Cure a nearby infected co-op ally with a Medkit!
+      const nearInfected = this.findNearbyInfectedPeer(3.3);
+      if (nearInfected) {
+        this.tryCureInfectedPeer(nearInfected);
+        return;
+      }
+
       // Check proximity to chest or workbench inside house
       if (this.player.insideHouse) {
         const cp = this.world.getChestWorldPos();
         const bp = this.world.getBenchWorldPos();
         const dc = Math.hypot(this.player.x - cp.x, this.player.z - cp.z);
         const db = Math.hypot(this.player.x - bp.x, this.player.z - bp.z);
-        if (dc < 2.8 && dc <= db) {
-          this.openModal('chest');
-          return;
-        }
-        if (db < 2.8) {
+        if (db < 3.1 && db <= dc) {
           this.openModal('workbench');
           return;
         }
-        // Anywhere inside house opens workbench/chest menu conveniently
-        this.openModal('chest');
+        if (dc < 3.1 && dc < db) {
+          this.openModal('chest');
+          return;
+        }
+        // Anywhere inside house opens closer station (right side = workbench, left side = chest)
+        this.openModal(this.player.x >= 0 ? 'workbench' : 'chest');
         return;
       }
 
@@ -338,17 +976,21 @@ window.Game = window.Game || {};
       if (!item) return false;
       const def = G.ITEMS[item.id];
       if (!def || def.category !== 'consumable') return false;
-      if (def.healAmount) {
+      if (def.healAmount || def.healPct) {
         if (this.player.hp >= this.player.maxHp) {
           this.ui.pushNotice('HPはすでに満タンです', 'warn');
           return false;
         }
-        this.player.hp = Math.min(this.player.maxHp, this.player.hp + def.healAmount);
+        const healAmt = Math.max(
+          def.healAmount || 55,
+          Math.round(this.player.maxHp * (def.healPct || 0.55))
+        );
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + healAmt);
         item.count -= 1;
         if (item.count <= 0) this.inv.setSlot(cont, idx, null);
         G.sound.playPickup();
         this.world.spawnParticles(this.player.x, 1.2, this.player.z, 0x4de67b, 10, 2.5, 0.14);
-        this.ui.pushNotice(`HPを ${def.healAmount} 回復した`, 'good');
+        this.ui.pushNotice(`HPを ${healAmt} 回復した`, 'good');
         this.ui.renderAll();
         this.syncPlayerVisuals();
         return true;
@@ -366,6 +1008,22 @@ window.Game = window.Game || {};
         return false;
       }
       const def = G.ITEMS[rec.result];
+
+      // Auto-install perimeter walls directly around the house!
+      if (rec.autoPerimeter) {
+        this.inv.consumeMaterials(rec.cost, includeChest);
+        const minWallLv = rec.result === 'stone_wall' ? 20 : 1;
+        this.wallLevel = Math.max(this.wallLevel, minWallLv);
+        const count = this.world.buildPerimeterWalls(rec.result, this.wallLevel);
+        this.net.sendAction('build_perimeter', { itemId: rec.result, wallLevel: this.wallLevel });
+        G.sound.playBuild();
+        const wDef = G.WALL_LEVELS[this.wallLevel - 1];
+        this.ui.pushNotice(`家の周囲に Lv.${this.wallLevel}「${wDef.name}」(${count}基) を自動設置しました！`, 'good');
+        this.syncPlayerVisuals();
+        this.ui.renderAll();
+        return true;
+      }
+
       // Verify inventory space before consuming
       const added = this.inv.addItem(rec.result, rec.count);
       if (added <= 0) {
@@ -380,33 +1038,122 @@ window.Game = window.Game || {};
       return true;
     }
 
-    upgradeHouse() {
-      const nextIdx = this.house.levelIndex + 1;
-      if (nextIdx >= G.HOUSE_LEVELS.length) return false;
-      const nextDef = G.HOUSE_LEVELS[nextIdx];
+    upgradeHouse(steps) {
+      const maxSteps = Math.max(1, steps || 1);
       const includeChest = this.player.insideHouse;
-      if (!this.inv.hasMaterials(nextDef.cost, includeChest)) {
+      let gained = 0;
+
+      for (let s = 0; s < maxSteps; s++) {
+        const nextIdx = this.house.levelIndex + 1;
+        if (nextIdx >= G.HOUSE_LEVELS.length) break;
+        const nextDef = G.HOUSE_LEVELS[nextIdx];
+        if (!this.inv.hasMaterials(nextDef.cost, includeChest)) break;
+        this.inv.consumeMaterials(nextDef.cost, includeChest);
+        const hpGain = nextDef.maxHp - this.house.maxHp;
+        this.house.levelIndex = nextIdx;
+        this.house.maxHp = nextDef.maxHp;
+        this.house.hp = Math.min(this.house.maxHp, this.house.hp + hpGain + Math.round(nextDef.maxHp * 0.08));
+        gained++;
+      }
+
+      if (gained <= 0) {
         this.ui.pushNotice('家のレベルアップに必要な素材が不足しています', 'warn');
         return false;
       }
-      this.inv.consumeMaterials(nextDef.cost, includeChest);
 
-      const hpGain = nextDef.maxHp - this.house.maxHp;
-      this.house.levelIndex = nextIdx;
-      this.house.maxHp = nextDef.maxHp;
-      this.house.hp = Math.min(this.house.maxHp, this.house.hp + hpGain + 300);
-
-      this.inv.expandChest(nextDef.chestSlots);
-      this.world.buildHouse(nextIdx);
+      const curDef = G.HOUSE_LEVELS[this.house.levelIndex];
+      this.inv.expandChest(curDef.chestSlots);
+      this.world.buildHouse(this.house.levelIndex);
       this.world.setHouseRoofHidden(this.player.insideHouse);
 
+      // Keep existing perimeter walls cleanly aligned outside the expanded castle footprint!
+      if (this.wallLevel > 0) {
+        this.world.buildPerimeterWalls(this.wallLevel >= 20 ? 'stone_wall' : 'wood_wall', this.wallLevel);
+      }
+
       G.sound.playLevelUp();
-      this.world.spawnParticles(0, 2.5, 0, 0xf0b040, 28, 6, 0.24);
+      this.world.spawnParticles(0, 3.0, 0, 0xf0b040, 28, 6, 0.24);
       this.ui.pushNotice(
-        `家が Lv.${nextDef.level}「${nextDef.name}」に拡大・強化された！`,
+        `拠点が Lv.${curDef.level}「${curDef.name}」に強化された！`,
         'good'
       );
-      this.net.sendAction('house_upgrade', { levelIndex: nextIdx, hp: this.house.hp, maxHp: this.house.maxHp });
+      this.net.sendAction('house_upgrade', {
+        levelIndex: this.house.levelIndex,
+        hp: this.house.hp,
+        maxHp: this.house.maxHp,
+        wallLevel: this.wallLevel,
+      });
+      this.saveGame(true);
+      this.ui.renderAll();
+      return true;
+    }
+
+    upgradeWall(steps) {
+      const maxSteps = Math.max(1, steps || 1);
+      const includeChest = this.player.insideHouse;
+      let gained = 0;
+
+      for (let s = 0; s < maxSteps; s++) {
+        const nextLv = this.wallLevel + 1;
+        if (nextLv > G.WALL_LEVELS.length) break;
+        const nextDef = G.WALL_LEVELS[nextLv - 1];
+        if (!this.inv.hasMaterials(nextDef.cost, includeChest)) break;
+        this.inv.consumeMaterials(nextDef.cost, includeChest);
+        this.wallLevel = nextLv;
+        gained++;
+      }
+
+      if (gained <= 0) {
+        this.ui.pushNotice('城壁のレベルアップに必要な素材が不足しています', 'warn');
+        return false;
+      }
+
+      const itemId = this.wallLevel >= 20 ? 'stone_wall' : 'wood_wall';
+      const wDef = G.WALL_LEVELS[this.wallLevel - 1];
+      const count = this.world.buildPerimeterWalls(itemId, this.wallLevel);
+      G.sound.playLevelUp();
+      this.ui.pushNotice(`外周城壁を Lv.${this.wallLevel}「${wDef.name}」(${count}基) に強化設置した！`, 'good');
+      this.net.sendAction('build_perimeter', { itemId, wallLevel: this.wallLevel });
+      this.saveGame(true);
+      this.ui.renderAll();
+      return true;
+    }
+
+    repairPerimeterWalls() {
+      if (this.wallLevel <= 0) return false;
+      const wDef = G.WALL_LEVELS[this.wallLevel - 1];
+      const repairCost = {};
+      for (const [k, v] of Object.entries(wDef.cost)) {
+        repairCost[k] = Math.max(1, Math.round(v * 0.35));
+      }
+      const includeChest = this.player.insideHouse;
+      if (!this.inv.hasMaterials(repairCost, includeChest)) {
+        this.ui.pushNotice('城壁の修復に必要な素材が不足しています', 'warn');
+        return false;
+      }
+      this.inv.consumeMaterials(repairCost, includeChest);
+      const itemId = this.wallLevel >= 20 ? 'stone_wall' : 'wood_wall';
+      this.world.buildPerimeterWalls(itemId, this.wallLevel);
+      G.sound.playBuild();
+      this.ui.pushNotice(`外周城壁 Lv.${this.wallLevel} をすべて修復・再構築した！`, 'good');
+      this.net.sendAction('build_perimeter', { itemId, wallLevel: this.wallLevel });
+      this.ui.renderAll();
+      return true;
+    }
+
+    upgradeEquipmentSlot(cont, idx, steps) {
+      const includeChest = this.player.insideHouse;
+      const item = this.inv.getSlot(cont, idx);
+      if (!item) return false;
+      const gained = this.inv.upgradeEquipment(cont, idx, includeChest, steps || 1);
+      if (gained <= 0) {
+        this.ui.pushNotice('装備の強化に必要な素材が不足しています', 'warn');
+        return false;
+      }
+      const def = G.ITEMS[item.id];
+      G.sound.playLevelUp();
+      this.syncPlayerVisuals();
+      this.ui.pushNotice(`${def.name} を Lv.${item.upgradeLv} に強化した！`, 'good');
       this.ui.renderAll();
       return true;
     }
@@ -490,6 +1237,16 @@ window.Game = window.Game || {};
           this.ui.pushNotice('もう少し近くに設置してください', 'warn');
           return;
         }
+        if (def.maxPlaced) {
+          const curCount = this.world.structures.filter((s) => s.itemId === sel.id).length;
+          if (curCount >= def.maxPlaced) {
+            this.ui.pushNotice(
+              `${def.name}は最大 ${def.maxPlaced}基 まで設置できます（現在 ${curCount}/${def.maxPlaced}）`,
+              'warn'
+            );
+            return;
+          }
+        }
         if (!this.world.canPlaceStructure(gx, gz)) {
           this.ui.pushNotice('ここには設置できません', 'warn');
           return;
@@ -537,72 +1294,446 @@ window.Game = window.Game || {};
       }
     }
 
+    // Compute live bullet spread (rad):
+    // Hip-fire (Left Click only) has wide base spread + heavy recoil bloom!
+    // Aiming (Hold Right Click) reduces spread & recoil noticeably, while still keeping realistic bloom on sustained fire!
+    getCurrentGunSpread(itemInst, stats) {
+      if (!itemInst || !stats) return 0;
+      const base = stats.spread || 0.05;
+      const bloom = this.player.recoilSpread || 0;
+      if (this.player.isAiming) {
+        const adsBase =
+          itemInst.id === 'shotgun'
+            ? Math.max(0.11, base * 0.85)
+            : Math.max(0.036, base * 0.72);
+        return Math.min(0.22, adsBase + bloom * 0.65);
+      }
+      // Hip-fire: noticeably wide & wild when spraying!
+      const hipBase =
+        itemInst.id === 'shotgun'
+          ? Math.max(0.24, base * 1.9)
+          : Math.max(0.135, base * 2.9);
+      return Math.min(0.48, hipBase + bloom);
+    }
+
     fireGun(itemInst, stats) {
       itemInst.ammo -= 1;
+      const isAiming = !!this.player.isAiming;
+      const effectiveSpread = this.getCurrentGunSpread(itemInst, stats);
+      const kickBeforeShot = this.player.recoilKickYaw || 0;
+
       this.player.fireCooldown = stats.fireRate;
-      this.player.muzzleTimer = 0.05;
-      this.player.mesh.userData.muzzleFlash.visible = true;
+      this.player.muzzleTimer = stats.special === 'flame' ? 0.08 : 0.055;
+      const mf = this.player.mesh.userData.muzzleFlash;
+      mf.visible = true;
+      mf.rotation.z = Math.random() * Math.PI;
+      const mfScale =
+        stats.special === 'rocket' || stats.special === 'railgun'
+          ? 1.55
+          : itemInst.id === 'shotgun' || itemInst.id === 'marksman'
+            ? 1.25
+            : 0.9 + Math.random() * 0.35;
+      mf.scale.set(mfScale, mfScale, mfScale);
+
+      // Weapon recoil accumulation (Hip-fire builds heavy spread & muzzle jump; Right-click ADS stays tight!)
+      const heavyGun =
+        stats.special === 'rocket' ||
+        stats.special === 'grenade' ||
+        stats.special === 'railgun' ||
+        itemInst.id === 'shotgun' ||
+        itemInst.id === 'marksman';
+      const recoilPerShot =
+        stats.special === 'rocket' || stats.special === 'railgun'
+          ? 0.14
+          : stats.special === 'grenade' || itemInst.id === 'shotgun' || itemInst.id === 'marksman'
+            ? 0.11
+            : itemInst.id === 'lmg' || itemInst.id === 'rifle'
+              ? 0.068
+              : itemInst.id === 'smg'
+                ? 0.058
+                : stats.special === 'flame'
+                  ? 0.022
+                  : 0.072;
+
+      const recoilMult = isAiming ? 0.48 : 1.0;
+      const maxRecoil = isAiming ? 0.165 : 0.34;
+      this.player.recoilSpread = Math.min(
+        maxRecoil,
+        (this.player.recoilSpread || 0) + recoilPerShot * recoilMult
+      );
+      const yawKickAmp = (heavyGun ? 0.26 : 0.17) * (isAiming ? 0.45 : 1.0);
+      this.player.recoilKickYaw = Math.max(
+        -0.34,
+        Math.min(0.34, (this.player.recoilKickYaw || 0) + (Math.random() - 0.5) * 2 * yawKickAmp)
+      );
+
+      this.player.recoilAmount = Math.min(
+        1.0,
+        (this.player.recoilAmount || 0) + (heavyGun ? 0.85 : 0.42) * (isAiming ? 0.72 : 1.0)
+      );
+      if (this.ui && this.ui.pulseReticle) this.ui.pulseReticle(heavyGun && !isAiming);
+      const shakeBase =
+        stats.special === 'rocket'
+          ? 0.55
+          : stats.special === 'railgun'
+            ? 0.48
+            : stats.special === 'grenade' || itemInst.id === 'shotgun'
+              ? 0.28
+              : stats.special === 'flame'
+                ? 0.07
+                : 0.13;
+      this.world.addCameraShake(shakeBase * (isAiming ? 0.68 : 1.15));
       G.sound.playShoot(itemInst.id);
 
-      const muzzleX = this.player.x + Math.sin(this.player.yaw) * 0.9;
-      const muzzleZ = this.player.z + Math.cos(this.player.yaw) * 0.9;
+      const shotYaw = this.player.yaw + kickBeforeShot * (isAiming ? 0.55 : 0.85);
+      const muzzleX = this.player.x + Math.sin(shotYaw) * 0.95;
+      const muzzleZ = this.player.z + Math.cos(shotYaw) * 0.95;
+
+      // Eject spinning brass/red shell casing for ballistic firearms
+      if (!stats.special && itemInst.id !== 'crossbow') {
+        this.world.spawnShellCasing(
+          this.player.x + Math.sin(this.player.yaw) * 0.45,
+          1.15,
+          this.player.z + Math.cos(this.player.yaw) * 0.45,
+          this.player.yaw,
+          itemInst.id === 'shotgun'
+        );
+      }
+
+      // --- 1) Flamethrower: Strict Per-Target Wall/House Occlusion + Wall-Stopped Flame Jet! ---
+      if (stats.special === 'flame') {
+        const fx = Math.sin(shotYaw);
+        const fz = Math.cos(shotYaw);
+        const flameObs = this.world.raycastObstacle(this.player.x, this.player.z, fx, fz, stats.range);
+        const effRange = flameObs ? Math.max(0.25, flameObs.dist - 0.1) : stats.range;
+
+        const lightDist = Math.min(2.0, effRange * 0.65);
+        this.world.triggerFlashLight(
+          this.player.x + fx * lightDist,
+          1.4,
+          this.player.z + fz * lightDist,
+          0xff7b29,
+          4.2,
+          0.12,
+          15
+        );
+
+        // Per-particle wall-checked volumetric flame jet (NEVER penetrates walls or house!)
+        this.world.spawnFlameJet(this.player.x, this.player.z, 1.02, shotYaw, stats.range);
+
+        // Hit & Ignite ONLY zombies with an unobstructed line-of-sight (no wall/house in between!)
+        for (const z of this.zombies) {
+          if (z.dead) continue;
+          const vx = z.x - this.player.x;
+          const vz = z.z - this.player.z;
+          const dist = Math.hypot(vx, vz);
+          if (dist <= stats.range + z.radius * 0.5 && dist > 0.01) {
+            const nx = vx / dist;
+            const nz = vz / dist;
+            const dot = nx * fx + nz * fz;
+            if (dot >= 0.78) {
+              const targetObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+              if (targetObs && targetObs.dist < dist - 0.05) continue; // Blocked by wall or house!
+              this.damageZombie(z, stats.damage, fx * 0.25, fz * 0.25, false, 'flame');
+              z.burnTimer = 4.2;
+              z.burnDps = Math.max(z.burnDps || 0, stats.burnDps || Math.round(stats.damage * 0.8));
+            }
+          }
+        }
+        // Hit infected co-op allies with flamethrower (also strictly wall-blocked!)
+        if (this.net && this.net.peers.size > 0) {
+          for (const peer of this.net.peers.values()) {
+            if (!peer.infected || peer.respawning) continue;
+            const vx = peer.x - this.player.x;
+            const vz = peer.z - this.player.z;
+            const dist = Math.hypot(vx, vz);
+            if (dist <= stats.range + 0.3 && dist > 0.01) {
+              const nx = vx / dist;
+              const nz = vz / dist;
+              const dot = nx * fx + nz * fz;
+              if (dot >= 0.78) {
+                const targetObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+                if (targetObs && targetObs.dist < dist - 0.05) continue;
+                this.damageInfectedPeer(peer, stats.damage, fx * 0.3, fz * 0.3, 'flame');
+              }
+            }
+          }
+        }
+
+        // Damage blocking wall or house when roasting it directly!
+        if (flameObs) {
+          if (flameObs.kind === 'wall' && flameObs.struct) {
+            this.damageStructure(flameObs.struct, stats.damage, flameObs.x, flameObs.z);
+          } else if (flameObs.kind === 'house') {
+            this.damageHouse(stats.damage, flameObs.x, flameObs.z);
+          }
+        }
+
+        const flameStartDist = Math.min(0.85, effRange * 0.4);
+        const flameStartX = this.player.x + fx * flameStartDist;
+        const flameStartZ = this.player.z + fz * flameStartDist;
+        const flameEndX = this.player.x + fx * Math.max(flameStartDist + 0.1, effRange * 0.92);
+        const flameEndZ = this.player.z + fz * Math.max(flameStartDist + 0.1, effRange * 0.92);
+        this.world.spawnTracer(flameStartX, 1.05, flameStartZ, flameEndX, 1.0, flameEndZ, 0xff8c29, 0.15, 0.1);
+        this.net.sendAction('tracer', { fx: flameStartX, fz: flameStartZ, tx: flameEndX, tz: flameEndZ, weaponId: itemInst.id });
+
+        if (itemInst.ammo === 0) this.startReload();
+        this.ui.renderAmmoPanel();
+        this.ui.renderHotbar();
+        return;
+      }
+
+      // --- 2) Explosive Launchers (Grenade Launcher & RPG Rocket Launcher!) ---
+      if (stats.special === 'rocket' || stats.special === 'grenade') {
+        const isRpg = stats.special === 'rocket';
+        const angle = shotYaw + (Math.random() - 0.5) * effectiveSpread * 1.4;
+        const dx = Math.sin(angle);
+        const dz = Math.cos(angle);
+        const aimDist = Math.hypot(this.mouse.worldX - this.player.x, this.mouse.worldZ - this.player.z);
+        let impactDist = isRpg ? stats.range : Math.min(stats.range, Math.max(3.5, aimDist));
+
+        // Raycast against Walls, House & Props from player center so zero pass-through!
+        const obsHit = this.world.raycastObstacle(this.player.x, this.player.z, dx, dz, impactDist);
+        if (obsHit && obsHit.dist < impactDist) {
+          impactDist = obsHit.dist;
+        }
+        for (const z of this.zombies) {
+          if (z.dead) continue;
+          const vx = z.x - this.player.x;
+          const vz = z.z - this.player.z;
+          const proj = vx * dx + vz * dz;
+          if (proj > 0.3 && proj < impactDist) {
+            const perp = Math.abs(vx * dz - vz * dx);
+            if (perp <= z.radius + 0.55) impactDist = proj;
+          }
+        }
+
+        const ix = this.player.x + dx * Math.max(0.2, impactDist - (obsHit && obsHit.dist <= impactDist + 0.05 ? 0.18 : 0));
+        const iz = this.player.z + dz * Math.max(0.2, impactDist - (obsHit && obsHit.dist <= impactDist + 0.05 ? 0.18 : 0));
+
+        // Backblast smoke + Rocket / Grenade blazing trail + Massive Fireball Dome & Shockwave Explosion!
+        const rktStartDist = Math.min(0.85, impactDist * 0.45);
+        const rktStartX = this.player.x + dx * rktStartDist;
+        const rktStartZ = this.player.z + dz * rktStartDist;
+        this.world.spawnMuzzleVfx(rktStartX, 1.08, rktStartZ, shotYaw, 0xff9d3b, true);
+        this.world.spawnTracer(
+          rktStartX,
+          1.08,
+          rktStartZ,
+          ix,
+          0.9,
+          iz,
+          isRpg ? 0xff7b29 : 0xffe066,
+          isRpg ? 0.16 : 0.1,
+          0.22
+        );
+        this.net.sendAction('tracer', { fx: rktStartX, fz: rktStartZ, tx: ix, tz: iz, weaponId: itemInst.id });
+
+        G.sound.playExplosion();
+        const blastR = stats.blastRadius || (isRpg ? 5.8 : 3.8);
+        this.world.addCameraShake(isRpg ? 0.85 : 0.52);
+        this.world.triggerFlashLight(ix, 1.8, iz, 0xff6e24, isRpg ? 9.5 : 6.5, 0.36, isRpg ? 26 : 18);
+        this.world.spawnExplosionEffect(ix, iz, blastR, isRpg);
+
+        for (const z of this.zombies) {
+          if (z.dead) continue;
+          const distE = Math.hypot(z.x - ix, z.z - iz);
+          if (distE <= blastR + z.radius) {
+            // Blast wave is blocked by intact walls or house walls!
+            if (distE > 0.1) {
+              const blastObs = this.world.raycastObstacle(ix, iz, (z.x - ix) / distE, (z.z - iz) / distE, distE);
+              if (blastObs && blastObs.dist < distE - 0.05) continue;
+            }
+            const falloff = 1 - (distE / (blastR + z.radius)) * 0.42;
+            const dmg = Math.round(stats.damage * Math.max(0.55, falloff));
+            const nx = distE > 0.01 ? (z.x - ix) / distE : dx;
+            const nz = distE > 0.01 ? (z.z - iz) / distE : dz;
+            this.damageZombie(z, dmg, nx * (isRpg ? 3.2 : 2.0), nz * (isRpg ? 3.2 : 2.0), false, 'blast');
+          }
+        }
+        // Splash explosion damage to infected co-op allies (also blocked by walls/house!)
+        if (this.net && this.net.peers.size > 0) {
+          for (const peer of this.net.peers.values()) {
+            if (!peer.infected || peer.respawning) continue;
+            const distE = Math.hypot(peer.x - ix, peer.z - iz);
+            if (distE <= blastR + 0.55) {
+              if (distE > 0.1) {
+                const blastObs = this.world.raycastObstacle(ix, iz, (peer.x - ix) / distE, (peer.z - iz) / distE, distE);
+                if (blastObs && blastObs.dist < distE - 0.05) continue;
+              }
+              const falloff = 1 - (distE / (blastR + 0.55)) * 0.42;
+              const dmg = Math.round(stats.damage * Math.max(0.55, falloff));
+              const nx = distE > 0.01 ? (peer.x - ix) / distE : dx;
+              const nz = distE > 0.01 ? (peer.z - iz) / distE : dz;
+              this.damageInfectedPeer(peer, dmg, nx * 2.2, nz * 2.2, 'blast');
+            }
+          }
+        }
+
+        // Splash explosion damage to nearby Walls & House!
+        for (let si = this.world.structures.length - 1; si >= 0; si--) {
+          const st = this.world.structures[si];
+          if (!st.isWall) continue;
+          const distS = Math.hypot(st.x - ix, st.z - iz);
+          if (distS <= blastR + 0.9) {
+            const sDmg = Math.max(1, Math.round(stats.damage * 0.65 * (1 - distS / (blastR + 1.4))));
+            this.damageStructure(st, sDmg, st.x, st.z);
+          }
+        }
+        const hb = this.world.houseBounds;
+        const nearHx = Math.max(-hb.hw, Math.min(hb.hw, ix));
+        const nearHz = Math.max(-hb.hd, Math.min(hb.hd, iz));
+        const distH = Math.hypot(ix - nearHx, iz - nearHz);
+        if (distH <= blastR) {
+          const hDmg = Math.max(1, Math.round(stats.damage * 0.6 * (1 - distH / (blastR + 1.0))));
+          this.damageHouse(hDmg, nearHx, nearHz);
+        }
+
+        if (itemInst.ammo === 0) this.startReload();
+        this.ui.renderAmmoPanel();
+        this.ui.renderHotbar();
+        return;
+      }
+
+      // --- 3) Standard Firearms & Plasma Railgun (Muzzle Sparks + Blocked by Walls & House!) ---
+      const isRailgun = stats.special === 'railgun';
+      this.world.spawnMuzzleVfx(
+        muzzleX,
+        1.05,
+        muzzleZ,
+        this.player.yaw,
+        isRailgun ? 0x6ee2ff : 0xffe484,
+        heavyGun
+      );
+      this.world.triggerFlashLight(
+        muzzleX,
+        1.35,
+        muzzleZ,
+        isRailgun ? 0x4cc9ff : 0xffc666,
+        isRailgun ? 7.0 : 4.4,
+        isRailgun ? 0.16 : 0.085,
+        isRailgun ? 22 : 16
+      );
 
       for (let p = 0; p < stats.pellets; p++) {
-        const spreadAngle = (Math.random() - 0.5) * stats.spread * 2;
-        const angle = this.player.yaw + spreadAngle;
+        const spreadAngle = (Math.random() - 0.5) * effectiveSpread * 2;
+        const angle = shotYaw + spreadAngle;
         const dx = Math.sin(angle);
         const dz = Math.cos(angle);
 
-        let endX = muzzleX + dx * stats.range;
-        let endZ = muzzleZ + dz * stats.range;
+        let endX = this.player.x + dx * stats.range;
+        let endZ = this.player.z + dz * stats.range;
 
-        // Find zombies hit along ray segment
+        // Raycast walls, house exterior walls & trucks from player center (never passes through walls!)
+        const obsHit = this.world.raycastObstacle(this.player.x, this.player.z, dx, dz, stats.range);
+        const maxDist = obsHit ? Math.max(0.1, obsHit.dist - 0.04) : stats.range;
+
+        // Find zombies & infected co-op allies hit along ray segment (strictly in front of any wall!)
         const hits = [];
         for (const z of this.zombies) {
           if (z.dead) continue;
-          const vx = z.x - muzzleX;
-          const vz = z.z - muzzleZ;
+          const vx = z.x - this.player.x;
+          const vz = z.z - this.player.z;
           const proj = vx * dx + vz * dz;
-          if (proj < 0 || proj > stats.range) continue;
+          if (proj < 0.25 || proj >= maxDist) continue;
           const perp = Math.abs(vx * dz - vz * dx);
-          if (perp <= z.radius + 0.35) {
-            hits.push({ z, dist: proj });
+          if (perp <= z.radius + (isRailgun ? 0.55 : 0.35)) {
+            hits.push({ kind: 'zombie', z, dist: proj });
+          }
+        }
+        if (this.net && this.net.peers.size > 0) {
+          for (const peer of this.net.peers.values()) {
+            if (!peer.infected || peer.respawning) continue;
+            const vx = peer.x - this.player.x;
+            const vz = peer.z - this.player.z;
+            const proj = vx * dx + vz * dz;
+            if (proj < 0.25 || proj >= maxDist) continue;
+            const perp = Math.abs(vx * dz - vz * dx);
+            if (perp <= 0.55 + (isRailgun ? 0.55 : 0.35)) {
+              hits.push({ kind: 'peer', peer, dist: proj });
+            }
           }
         }
         hits.sort((a, b) => a.dist - b.dist);
 
-        // Check if a solid prop (like truck) blocks earlier
-        let maxDist = stats.range;
-        for (const pr of this.world.props) {
-          if (pr.kind !== 'truck') continue;
-          const vx = pr.x - muzzleX;
-          const vz = pr.z - muzzleZ;
-          const proj = vx * dx + vz * dz;
-          if (proj > 0 && proj < maxDist) {
-            const perp = Math.abs(vx * dz - vz * dx);
-            if (perp < pr.radius * 0.8) maxDist = proj;
-          }
-        }
-
         let pierceLeft = stats.pierce || 1;
         for (const h of hits) {
           if (h.dist > maxDist) break;
-          this.damageZombie(h.z, stats.damage, dx, dz);
+          if (h.kind === 'peer') {
+            this.damageInfectedPeer(
+              h.peer,
+              stats.damage,
+              dx * (isRailgun ? 1.8 : 1),
+              dz * (isRailgun ? 1.8 : 1),
+              isRailgun ? 'plasma' : 'bullet'
+            );
+            if (isRailgun) {
+              this.world.spawnShockwaveRing(h.peer.x, 0.9, h.peer.z, 0x4cc9ff, 2.2, 0.25);
+            }
+          } else {
+            this.damageZombie(
+              h.z,
+              stats.damage,
+              dx * (isRailgun ? 1.8 : 1),
+              dz * (isRailgun ? 1.8 : 1),
+              false,
+              isRailgun ? 'plasma' : 'bullet'
+            );
+            if (isRailgun) {
+              this.world.spawnShockwaveRing(h.z.x, 0.9, h.z.z, 0x4cc9ff, 2.2, 0.25);
+              this.world.spawnDirectionalSpray(h.z.x, 1.1, h.z.z, dx, dz, 0x6ee2ff, 10, 6.0, 0.14, true);
+            }
+          }
           pierceLeft--;
           if (pierceLeft <= 0) {
-            endX = muzzleX + dx * h.dist;
-            endZ = muzzleZ + dz * h.dist;
+            endX = this.player.x + dx * h.dist;
+            endZ = this.player.z + dz * h.dist;
             break;
           }
         }
 
-        if (pierceLeft > 0 && maxDist < stats.range) {
-          endX = muzzleX + dx * maxDist;
-          endZ = muzzleZ + dz * maxDist;
+        // If bullet reaches a Wall or House Wall, stop tracer there, burst sparks & reduce its durability!
+        if (pierceLeft > 0 && obsHit) {
+          endX = obsHit.x;
+          endZ = obsHit.z;
+          // Impact spark flash against surface
+          this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, isRailgun ? 0x6ee2ff : 0xffe484, 5, 4.2, 0.1, true);
+          if (obsHit.kind === 'wall' && obsHit.struct) {
+            this.damageStructure(obsHit.struct, stats.damage, obsHit.x, obsHit.z);
+          } else if (obsHit.kind === 'house') {
+            this.damageHouse(stats.damage, obsHit.x, obsHit.z);
+          } else if (obsHit.kind === 'prop') {
+            this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, 0xc8d2dc, 6, 4.0, 0.12, false);
+          }
         }
 
-        this.world.spawnTracer(muzzleX, 1.05, muzzleZ, endX, 1.05, endZ, 0xfff8cf);
-        this.net.sendAction('tracer', { fx: muzzleX, fz: muzzleZ, tx: endX, tz: endZ, weaponId: itemInst.id });
+        const startDist = Math.min(0.9, maxDist * 0.5);
+        const trStartX = this.player.x + dx * startDist;
+        const trStartZ = this.player.z + dz * startDist;
+        if (isRailgun && maxDist > 1.2) {
+          const ringDist = Math.min(1.5, maxDist * 0.65);
+          this.world.spawnShockwaveRing(this.player.x + dx * ringDist, 0.95, this.player.z + dz * ringDist, 0x4cc9ff, 2.0, 0.22);
+        }
+
+        const tracerCol = isRailgun
+          ? 0x4cc9ff
+          : stats.level >= 80
+            ? 0xffdf66
+            : stats.level >= 50
+              ? 0x6ee2ff
+              : 0xfff8cf;
+        this.world.spawnTracer(
+          trStartX,
+          1.05,
+          trStartZ,
+          endX,
+          1.05,
+          endZ,
+          tracerCol,
+          isRailgun ? 0.22 : 0.065,
+          isRailgun ? 0.22 : 0.085
+        );
+        this.net.sendAction('tracer', { fx: trStartX, fz: trStartZ, tx: endX, tz: endZ, weaponId: itemInst.id });
       }
 
       if (itemInst.ammo === 0) {
@@ -612,27 +1743,72 @@ window.Game = window.Game || {};
       this.ui.renderHotbar();
     }
 
+    getWaveLootScale() {
+      const w = Math.max(1, this.wave);
+      return 1 + (w - 1) * 0.28 + Math.pow(Math.max(0, w - 2), 1.38) * 0.14;
+    }
+
     performMeleeOrGather(def) {
-      this.player.fireCooldown = def.fireRate;
+      const sel = this.inv.getSelectedItem();
+      const mst = this.inv.getMeleeStats(sel) || {
+        damage: def.damage,
+        fireRate: def.fireRate,
+        range: def.range || 2.8,
+        woodPower: def.woodPower || 1,
+        stonePower: def.stonePower || 1,
+        yieldMult: 1,
+      };
+      this.player.fireCooldown = mst.fireRate;
       this.player.swingTimer = 0.22;
       G.sound.playSwing();
+      this.world.spawnSlashArc(
+        this.player.x,
+        this.player.z,
+        this.player.yaw,
+        mst.range,
+        def.id === 'knife' ? 0xdcf4ff : def.toolType === 'axe' ? 0xffe4a0 : 0xb8e0ff
+      );
+      this.world.addCameraShake(0.09);
 
-      const range = def.range || 2.8;
+      const range = mst.range;
       const fx = Math.sin(this.player.yaw);
       const fz = Math.cos(this.player.yaw);
 
-      // 1) Check zombies in front arc
+      // 1) Check zombies & infected co-op allies in front arc (strictly blocked by walls/house!)
       let hitAnything = false;
       for (const z of this.zombies) {
         if (z.dead) continue;
         const dx = z.x - this.player.x;
         const dz = z.z - this.player.z;
         const dist = Math.hypot(dx, dz);
-        if (dist <= range + z.radius) {
-          const dot = (dx * fx + dz * fz) / (dist || 1);
+        if (dist <= range + z.radius && dist > 0.01) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const dot = nx * fx + nz * fz;
           if (dot > 0.2) {
-            this.damageZombie(z, def.damage, fx, fz);
+            const meleeObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+            if (meleeObs && meleeObs.dist < dist - 0.05) continue;
+            this.damageZombie(z, mst.damage, fx, fz, false, 'melee');
             hitAnything = true;
+          }
+        }
+      }
+      if (this.net && this.net.peers.size > 0) {
+        for (const peer of this.net.peers.values()) {
+          if (!peer.infected || peer.respawning) continue;
+          const dx = peer.x - this.player.x;
+          const dz = peer.z - this.player.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist <= range + 0.6 && dist > 0.01) {
+            const nx = dx / dist;
+            const nz = dz / dist;
+            const dot = nx * fx + nz * fz;
+            if (dot > 0.2) {
+              const meleeObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+              if (meleeObs && meleeObs.dist < dist - 0.05) continue;
+              this.damageInfectedPeer(peer, mst.damage, fx, fz, 'melee');
+              hitAnything = true;
+            }
           }
         }
       }
@@ -647,7 +1823,7 @@ window.Game = window.Game || {};
           const dot = (dx * fx + dz * fz) / (dist || 1);
           if (dot > 0.25) {
             const power =
-              r.type === 'tree' ? (def.woodPower || 1) * 4 : (def.stonePower || 1) * 4;
+              r.type === 'tree' ? mst.woodPower * 4 : mst.stonePower * 4;
             r.hp -= power;
             r.shake = 1.0;
             hitAnything = true;
@@ -662,84 +1838,132 @@ window.Game = window.Game || {};
               0.16
             );
 
-            // Bonus feedback if using wrong tool
-            if (r.type === 'tree' && def.toolType !== 'axe' && r.hp > 0) {
-              // Still works slowly, axe is much faster
-            }
-
             if (r.hp <= 0) {
-              this.harvestResourceDestroy(r, i, def);
+              this.harvestResourceDestroy(r, i, def, mst.yieldMult);
             }
             break;
           }
         }
       }
+
+      // 3) Check hitting Walls or House Walls with melee / axe / pickaxe!
+      const meleeHit = this.world.raycastObstacle(this.player.x, this.player.z, fx, fz, range + 0.45);
+      if (meleeHit) {
+        if (meleeHit.kind === 'wall' && meleeHit.struct) {
+          this.damageStructure(meleeHit.struct, mst.damage, meleeHit.x, meleeHit.z);
+          hitAnything = true;
+        } else if (meleeHit.kind === 'house') {
+          this.damageHouse(mst.damage, meleeHit.x, meleeHit.z);
+          hitAnything = true;
+        }
+      }
       return hitAnything;
     }
 
-    harvestResourceDestroy(r, index, toolDef) {
+    damageStructure(struct, dmg, hitX, hitZ, fromRemote) {
+      if (!struct || struct.hp <= 0) return;
+      struct.hp -= dmg;
+      G.sound.playHit();
+      const col = struct.type === 'stone_wall' || (struct.wallLevel && struct.wallLevel >= 20) ? 0x9aa4ad : 0xa67746;
+      this.world.spawnParticles(hitX !== undefined ? hitX : struct.x, 0.9, hitZ !== undefined ? hitZ : struct.z, col, 5, 2.8, 0.14);
+
+      if (!fromRemote && this.net.isOnline()) {
+        this.net.sendAction('damage_structure', { id: struct.id, dmg, x: hitX, z: hitZ });
+      }
+
+      if (struct.hp <= 0) {
+        this.world.spawnParticles(struct.x, 0.85, struct.z, col, 14, 4.0, 0.2);
+        this.world.removeStructure(struct);
+      }
+    }
+
+    harvestResourceDestroy(r, index, toolDef, yieldMult) {
       this.world.scene.remove(r.mesh);
       this.world.resources.splice(index, 1);
+      const mult = (yieldMult || 1) * Math.max(1, this.getWaveLootScale() * 0.7);
 
       if (r.type === 'tree') {
-        const qty = toolDef.toolType === 'axe' ? 5 + Math.floor(Math.random() * 4) : 2;
-        this.spawnDrop('wood', qty, r.x, r.z);
+        const base = toolDef.toolType === 'axe' ? 5 + Math.floor(Math.random() * 4) : 2;
+        this.spawnDrop('wood', Math.max(2, Math.round(base * mult)), r.x, r.z);
         this.world.spawnParticles(r.x, 1.5, r.z, 0x225e3d, 14, 4.2, 0.22);
       } else {
-        const qty = toolDef.toolType === 'pickaxe' ? 5 + Math.floor(Math.random() * 4) : 2;
-        this.spawnDrop('stone', qty, r.x, r.z);
+        const base = toolDef.toolType === 'pickaxe' ? 5 + Math.floor(Math.random() * 4) : 2;
+        this.spawnDrop('stone', Math.max(2, Math.round(base * mult)), r.x, r.z);
         if (r.hasOre) {
-          const scrapQty = toolDef.toolType === 'pickaxe' ? 3 + Math.floor(Math.random() * 3) : 1;
-          this.spawnDrop('scrap', scrapQty, r.x + 0.6, r.z + 0.4);
-          if (Math.random() < 0.35) {
-            this.spawnDrop('electronics', 1, r.x - 0.5, r.z - 0.4);
+          const scrapBase = toolDef.toolType === 'pickaxe' ? 3 + Math.floor(Math.random() * 3) : 1;
+          this.spawnDrop('scrap', Math.max(1, Math.round(scrapBase * mult)), r.x + 0.6, r.z + 0.4);
+          if (Math.random() < 0.42) {
+            this.spawnDrop('electronics', Math.max(1, Math.round(1 * mult * 0.6)), r.x - 0.5, r.z - 0.4);
           }
         }
         this.world.spawnParticles(r.x, 1.0, r.z, 0x808991, 14, 4.2, 0.2);
       }
     }
 
+    getPlayerCount() {
+      return this.net && this.net.isOnline() ? Math.max(1, this.net.peers.size + 1) : 1;
+    }
+
     // --- Waves & Zombie Spawning ---
     startWave(waveNum) {
       this.wave = waveNum;
       this.wavePhase = 'combat';
-      // Alternate Day & Night! Odd waves = Day, Even waves = Night (just like video's intense night raids)
+      // Alternate Day & Night! Odd waves = Day, Even waves = Night
       this.isNight = waveNum % 2 === 0;
       this.world.setNightMode(this.isNight);
 
-      const totalCount = Math.floor(6 + waveNum * 4 + waveNum * waveNum * 0.4);
+      const playerCount = this.getPlayerCount();
+      // Scale zombie horde size strongly with online player count so co-op stays challenging!
+      const coopCountMult = 1 + (playerCount - 1) * 0.65;
+      const baseCount = 6 + waveNum * 2.5 + waveNum * waveNum * 0.18;
+      const totalCount = Math.max(6, Math.round(baseCount * coopCountMult));
       this.spawnQueue = [];
+
+      const bruteChance = waveNum >= 4 ? Math.min(0.22, 0.08 + (waveNum - 4) * 0.025) : 0;
+      const dogChance = waveNum >= 3 ? Math.min(0.24, 0.12 + (waveNum - 3) * 0.025) : 0;
+      const fastChance = waveNum >= 2 ? Math.min(0.34, 0.18 + (waveNum - 2) * 0.03) : 0;
 
       for (let i = 0; i < totalCount; i++) {
         const r = Math.random();
         let type = 'normal';
-        if (waveNum >= 4 && r < 0.16) type = 'brute';
-        else if (waveNum >= 3 && r < 0.36) type = 'dog';
-        else if (waveNum >= 2 && r < 0.58) type = 'fast';
+        if (r < bruteChance) type = 'brute';
+        else if (r < bruteChance + dogChance) type = 'dog';
+        else if (r < bruteChance + dogChance + fastChance) type = 'fast';
         this.spawnQueue.push(type);
       }
 
-      // Boss spawn on Wave 3, 5, 6, 8, 9, ...
-      if (waveNum >= 3 && (waveNum % 3 === 0 || waveNum >= 6)) {
-        const bossCount = waveNum >= 8 ? 2 : 1;
+      // Boss spawn smoothly starting from Wave 4 (every 3 waves: 4, 7, 10...) + extra bosses in larger co-op!
+      if (waveNum >= 4 && (waveNum - 4) % 3 === 0) {
+        const baseBoss = waveNum >= 10 ? 2 : 1;
+        const extraCoopBoss = playerCount >= 6 ? 2 : playerCount >= 3 ? 1 : 0;
+        const bossCount = baseBoss + extraCoopBoss;
         for (let b = 0; b < bossCount; b++) {
           this.spawnQueue.push('boss');
         }
       }
 
-      this.spawnTimer = 0.5;
+      this.spawnTimer = 0.65;
+      const coopTag = playerCount > 1 ? `・${playerCount}人協力` : '';
       this.ui.pushNotice(
-        `ウェーブ ${waveNum} 開始！（${this.isNight ? '夜襲' : '昼戦'}・敵 ${this.spawnQueue.length}体）`,
+        `ウェーブ ${waveNum} 開始！（${this.isNight ? '夜襲・視野制限' : '昼戦'}${coopTag}・敵 ${this.spawnQueue.length}体）`,
         this.isNight ? 'warn' : 'info'
       );
+      if (this.isNight) {
+        this.ui.pushNotice('夜は自分の視野内しか見えません！周囲を照らして警戒せよ', 'warn');
+      }
       this.ui.renderWaveHUD();
     }
 
     spawnZombie(typeId) {
       const def = G.ZOMBIE_TYPES[typeId] || G.ZOMBIE_TYPES.normal;
-      const waveScaleHp = 1 + (this.wave - 1) * 0.22;
-      const waveScaleDmg = 1 + (this.wave - 1) * 0.14;
-      const waveScaleSpd = Math.min(1.42, 1 + (this.wave - 1) * 0.045);
+      const w = Math.max(1, this.wave);
+      const playerCount = this.getPlayerCount();
+      // Gentle early waves (Wave 1-5), scaling strongly into high waves + co-op HP scaling!
+      const coopHpMult = 1 + (playerCount - 1) * 0.25;
+      const waveScaleHp = (1 + (w - 1) * 0.12 + Math.pow(Math.max(0, w - 3), 1.72) * 0.055) * coopHpMult;
+      const waveScaleDmg = 1 + (w - 1) * 0.06 + Math.pow(Math.max(0, w - 4), 1.48) * 0.032;
+      const waveScaleHouseDmg = 1 + (w - 1) * 0.08 + Math.pow(Math.max(0, w - 3), 1.65) * 0.05;
+      const waveScaleSpd = Math.min(1.48, 1 + (w - 1) * 0.018);
 
       const angle = Math.random() * Math.PI * 2;
       const dist = 34 + Math.random() * 14;
@@ -764,7 +1988,7 @@ window.Game = window.Game || {};
         maxHp,
         speed: def.speed * waveScaleSpd,
         damage: Math.round(def.damage * waveScaleDmg),
-        houseDamage: Math.round(def.houseDamage * waveScaleDmg),
+        houseDamage: Math.round(def.houseDamage * waveScaleHouseDmg),
         attackRate: def.attackRate,
         attackCooldown: 0,
         radius: 0.48 * (def.scale || 1),
@@ -777,29 +2001,67 @@ window.Game = window.Game || {};
       });
     }
 
-    damageZombie(z, amount, knockX, knockZ, fromRemote) {
+    damageZombie(z, amount, knockX, knockZ, fromRemote, hitKind) {
       if (z.dead) return;
       if (!fromRemote && this.net.isOnline() && !this.net.isHost()) {
         // Guest notifies host to apply authoritative damage
         this.net.sendAction('damage_zombie', { id: z.id, amount, kx: knockX || 0, kz: knockZ || 0 });
       }
       z.hp -= amount;
-      z.hitFlash = 0.12;
-      G.sound.playHit();
+      z.hitFlash = 0.14;
+      z.flinchTimer = 0.16;
+      z.flinchDirX = knockX || 0;
+      z.flinchDirZ = knockZ || 0;
+      const killed = z.hp <= 0;
+      G.sound.playHit(killed);
 
       // Knockback
-      const kb = z.isBoss ? 0.12 : 0.35;
+      const kb = z.isBoss ? 0.12 : 0.38;
       z.x += (knockX || 0) * kb;
       z.z += (knockZ || 0) * kb;
 
-      // Red voxel blood splatter
-      this.world.spawnParticles(z.x, 1.1, z.z, 0xb8211c, 5, 3.2, 0.14);
+      // Rich Impact VFX: Bright hit spark + Directional voxel blood spray + Ground blood splat!
+      const sparkCol =
+        hitKind === 'plasma'
+          ? 0x6ee2ff
+          : hitKind === 'blast' || hitKind === 'flame'
+            ? 0xffa638
+            : 0xffe88c;
+      this.world.spawnDirectionalSpray(z.x, 1.15, z.z, -(knockX || 0), -(knockZ || 0), sparkCol, 4, 4.5, 0.1, true);
+      this.world.spawnDirectionalSpray(z.x, 1.1, z.z, knockX || 0, knockZ || 0, 0xc41e18, 7, 5.2, 0.14, false);
+      if (Math.random() < 0.55) {
+        this.world.spawnGroundDecal(
+          z.x + (Math.random() - 0.5) * 0.5,
+          z.z + (Math.random() - 0.5) * 0.5,
+          0x6e0e0e,
+          0.5 + Math.random() * 0.45,
+          0.55,
+          7.5
+        );
+      }
 
-      if (z.hp <= 0) {
+      if (!fromRemote && this.ui) {
+        if (this.ui.flashHitMarker && hitKind !== 'turret') this.ui.flashHitMarker(killed);
+        if (this.ui.spawnDamageNumber && z.mesh && z.mesh.visible) {
+          this.ui.spawnDamageNumber(z.x, 1.85 * (z.def.scale || 1), z.z, Math.round(amount), hitKind, killed);
+        }
+      }
+
+      if (killed) {
         z.dead = true;
         this.kills++;
         this.score += z.def.score * Math.max(1, Math.floor(1 + this.wave * 0.25));
-        this.world.spawnParticles(z.x, 1.0, z.z, 0x9c1c18, z.isBoss ? 22 : 11, 4.5, 0.18);
+        this.world.spawnParticles(z.x, 1.0, z.z, 0x9c1c18, z.isBoss ? 28 : 15, z.isBoss ? 6.5 : 5.0, 0.19);
+        this.world.spawnShockwaveRing(
+          z.x,
+          0.14,
+          z.z,
+          z.isBoss ? 0xffd54f : 0xe84835,
+          z.isBoss ? 4.2 : 1.75,
+          z.isBoss ? 0.42 : 0.24
+        );
+        this.world.spawnGroundDecal(z.x, z.z, 0x5c0a0a, z.isBoss ? 2.1 : 1.05, 0.68, 10.0);
+        if (z.isBoss) this.world.addCameraShake(0.65);
         this.world.scene.remove(z.mesh);
         this.spawnZombieDrops(z);
         this.ui.renderStatusHUD();
@@ -824,38 +2086,78 @@ window.Game = window.Game || {};
         return;
       }
 
-      // Boss always drops rich loot + high-tier weapon or attachment!
+      const lootScale = this.getWaveLootScale();
+
+      // Boss always drops rich loot + high-tier weapon (rare chance for epic/legendary heavy weapons!)
       if (z.isBoss) {
-        const bossWeapons = ['rifle', 'marksman', 'shotgun', 'smg'];
-        const w = bossWeapons[Math.floor(Math.random() * bossWeapons.length)];
-        this.spawnDrop(w, 1, z.x, z.z);
-        this.spawnDrop('scrap', 8 + this.wave * 2, z.x + 0.8, z.z);
-        this.spawnDrop('electronics', 3 + Math.floor(this.wave / 2), z.x - 0.8, z.z);
-        this.spawnDrop('ammo_rifle', 30, z.x, z.z + 0.8);
+        let dropWeapon = null;
+        const rBoss = Math.random();
+        if (this.wave >= 12 && rBoss < 0.04) dropWeapon = 'railgun';
+        else if (this.wave >= 9 && rBoss < 0.09) dropWeapon = 'rpg';
+        else if (this.wave >= 7 && rBoss < 0.16) dropWeapon = 'grenade_launcher';
+        else if (this.wave >= 6 && rBoss < 0.24) dropWeapon = 'flamethrower';
+        else if (this.wave >= 5 && rBoss < 0.36) dropWeapon = 'lmg';
+        else {
+          const bossWeapons = ['rifle', 'marksman', 'shotgun', 'smg', 'crossbow'];
+          dropWeapon = bossWeapons[Math.floor(Math.random() * bossWeapons.length)];
+        }
+        this.spawnDrop(dropWeapon, 1, z.x, z.z);
+        this.spawnDrop('wood', Math.round(10 * lootScale), z.x + 0.6, z.z - 0.6);
+        this.spawnDrop('stone', Math.round(10 * lootScale), z.x - 0.6, z.z - 0.6);
+        this.spawnDrop('scrap', Math.round(9 * lootScale), z.x + 0.8, z.z);
+        this.spawnDrop('electronics', Math.max(2, Math.round(3 * lootScale)), z.x - 0.8, z.z);
+        this.spawnDrop('ammo_rifle', Math.round(30 * Math.min(5, lootScale)), z.x, z.z + 0.8);
+        if (this.wave >= 6) this.spawnDrop('ammo_fuel', 30, z.x + 0.5, z.z + 0.8);
+        if (this.wave >= 7) this.spawnDrop('ammo_rocket', 4, z.x - 0.5, z.z + 0.8);
+        if (this.wave >= 10) this.spawnDrop('ammo_energy', 6, z.x, z.z - 0.8);
         return;
       }
 
-      // Guaranteed material or ammo drop (80%)
-      if (roll < 0.85) {
+      // Guaranteed material or ammo drop (88%) scaled generously for Lv.100 castle & gear progression!
+      if (roll < 0.88) {
         const matRoll = Math.random();
-        if (matRoll < 0.26) this.spawnDrop('wood', 2 + Math.floor(Math.random() * 4), z.x, z.z);
-        else if (matRoll < 0.48) this.spawnDrop('stone', 2 + Math.floor(Math.random() * 4), z.x, z.z);
-        else if (matRoll < 0.72) this.spawnDrop('scrap', 2 + Math.floor(Math.random() * 3), z.x, z.z);
-        else if (matRoll < 0.86) this.spawnDrop('gunpowder', 2 + Math.floor(Math.random() * 3), z.x, z.z);
-        else this.spawnDrop('electronics', 1 + Math.floor(Math.random() * 2), z.x, z.z);
+        if (matRoll < 0.26) this.spawnDrop('wood', Math.max(2, Math.round((2 + Math.random() * 3) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.48) this.spawnDrop('stone', Math.max(2, Math.round((2 + Math.random() * 3) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.72) this.spawnDrop('scrap', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.86) this.spawnDrop('gunpowder', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
+        else this.spawnDrop('electronics', Math.max(1, Math.round((1 + Math.random() * 1.5) * lootScale * 0.75)), z.x, z.z);
       }
 
-      // Ammo drop chance
-      if (Math.random() < 0.36) {
+      // Ammo drop chance (includes heavy weapon ammo at higher waves or when owned)
+      if (Math.random() < 0.38) {
         const ar = Math.random();
-        const ammoId = ar < 0.45 ? 'ammo_9mm' : ar < 0.72 ? 'ammo_shell' : 'ammo_rifle';
-        const qty = ammoId === 'ammo_shell' ? 6 : 16;
+        let ammoId = ar < 0.42 ? 'ammo_9mm' : ar < 0.68 ? 'ammo_shell' : 'ammo_rifle';
+        if (this.wave >= 6 && ar > 0.88) ammoId = 'ammo_fuel';
+        else if (this.wave >= 7 && ar > 0.82 && ar <= 0.88) ammoId = 'ammo_rocket';
+        else if (this.wave >= 10 && ar > 0.78 && ar <= 0.82) ammoId = 'ammo_energy';
+        const baseQty =
+          ammoId === 'ammo_rocket' ? 3 : ammoId === 'ammo_energy' ? 4 : ammoId === 'ammo_fuel' ? 22 : ammoId === 'ammo_shell' ? 6 : 16;
+        const qty = Math.round(baseQty * Math.min(5, 1 + (this.wave - 1) * 0.14));
         this.spawnDrop(ammoId, qty, z.x + 0.45, z.z - 0.35);
       }
 
-      // Special gear / weapon / tool / attachment drop chance
+      // Ultra-rare heavy weapons independent jackpot roll (very low drop chance so powerful weapons feel special!)
+      const rareRoll = Math.random();
+      if (this.wave >= 12 && rareRoll < 0.0012) {
+        this.spawnDrop('railgun', 1, z.x - 0.4, z.z + 0.4);
+        return;
+      } else if (this.wave >= 9 && rareRoll < 0.0032) {
+        this.spawnDrop('rpg', 1, z.x - 0.4, z.z + 0.4);
+        return;
+      } else if (this.wave >= 7 && rareRoll < 0.0070) {
+        this.spawnDrop('grenade_launcher', 1, z.x - 0.4, z.z + 0.4);
+        return;
+      } else if (this.wave >= 6 && rareRoll < 0.0115) {
+        this.spawnDrop('flamethrower', 1, z.x - 0.4, z.z + 0.4);
+        return;
+      } else if (this.wave >= 5 && rareRoll < 0.022) {
+        this.spawnDrop('lmg', 1, z.x - 0.4, z.z + 0.4);
+        return;
+      }
+
+      // Standard special gear / weapon / tool / attachment drop chance
       const specialRoll = Math.random();
-      if (specialRoll < 0.14 + Math.min(0.08, this.wave * 0.01)) {
+      if (specialRoll < 0.13 + Math.min(0.06, this.wave * 0.008)) {
         const pool = [
           'smg',
           'shotgun',
@@ -870,27 +2172,38 @@ window.Game = window.Game || {};
           'att_ext_mag',
           'att_muzzle',
         ];
-        if (this.wave >= 2) pool.push('rifle', 'rifle');
-        if (this.wave >= 3) pool.push('marksman');
+        if (this.wave >= 2) pool.push('rifle');
+        if (this.wave >= 3) pool.push('marksman', 'crossbow');
         const pick = pool[Math.floor(Math.random() * pool.length)];
         this.spawnDrop(pick, 1, z.x - 0.45, z.z + 0.4);
       }
     }
 
-    spawnDrop(itemId, count, x, z) {
+    spawnDrop(itemId, count, x, z, dropId, fromRemote) {
       const def = G.ITEMS[itemId];
       if (!def) return;
+      const id = dropId || 'd' + Math.random().toString(36).slice(2, 9);
       const mesh = G.Voxels.createLootMesh(itemId);
       mesh.position.set(x, 0, z);
       this.world.scene.add(mesh);
+      const finalCount = def.stackable ? count : 1;
       this.drops.push({
+        id,
         itemId,
-        count: def.stackable ? count : 1,
+        count: finalCount,
         x,
         z,
         age: 0,
         mesh,
       });
+      if (!fromRemote && def.rarity === 'legendary' && this.ui) {
+        this.ui.pushNotice(`★★ 超激レア武器「${def.name}」がドロップした！`, 'good');
+      } else if (!fromRemote && def.rarity === 'epic' && this.ui) {
+        this.ui.pushNotice(`★ 激レア武器「${def.name}」がドロップした！`, 'info');
+      }
+      if (!fromRemote && this.net.isOnline()) {
+        this.net.sendAction('drop_spawn', { id, itemId, count: finalCount, x: +x.toFixed(2), z: +z.toFixed(2) });
+      }
     }
 
     tryPickupNearest() {
@@ -920,6 +2233,7 @@ window.Game = window.Game || {};
             this.world.scene.remove(d.mesh);
             this.drops.splice(i, 1);
             i--;
+            this.net.sendAction('drop_pickup', { id: d.id });
           }
           // Only pick one non-stackable or multiple stackables cleanly
           if (!def.stackable) break;
@@ -949,8 +2263,33 @@ window.Game = window.Game || {};
         this.mouse.worldZ = hitPt.z;
       }
 
-      // 2) Player movement & aiming (if no modal open)
-      if (!this.modalOpen) {
+      // 2) Player movement & aiming (or Respawn Wait / Infected Zombie AI!)
+      const activeSel = this.inv.getSelectedItem();
+      const activeDef = activeSel ? G.ITEMS[activeSel.id] : null;
+      const holdingGun = !!(activeDef && activeDef.weaponType === 'gun');
+      this.player.isAiming =
+        holdingGun &&
+        !this.modalOpen &&
+        !this.player.infected &&
+        this.player.deadRespawnTimer <= 0 &&
+        this.player.reloadTimer <= 0 &&
+        !!this.mouse.downRight;
+
+      if (this.player.deadRespawnTimer > 0) {
+        this.player.deadRespawnTimer -= dt;
+        this.world.updatePlacementGhost(null);
+        if (this.player.deadRespawnTimer <= 0) {
+          this.respawnPlayerAtHouse();
+        }
+      } else if (this.player.infected) {
+        // Safety: if co-op allies disconnected and player is now solo (and not ?infect=1), clear infection immediately
+        const allowSoloTest = typeof location !== 'undefined' && location.search.indexOf('infect=1') !== -1;
+        if (!allowSoloTest && (!this.net || !this.net.isOnline() || this.getPlayerCount() < 2)) {
+          this.curePlayerInfection('natural');
+        } else {
+          this.updateInfectedPlayerAI(dt);
+        }
+      } else if (!this.modalOpen) {
         let mx = 0;
         let mz = 0;
         if (this.keys['KeyW'] || this.keys['ArrowUp']) mz -= 1;
@@ -958,13 +2297,14 @@ window.Game = window.Game || {};
         if (this.keys['KeyA'] || this.keys['ArrowLeft']) mx -= 1;
         if (this.keys['KeyD'] || this.keys['ArrowRight']) mx += 1;
 
+        const moveSpeed = this.player.speed * (this.player.isAiming ? 0.56 : 1.0);
         const len = Math.hypot(mx, mz);
         if (len > 0) {
           mx /= len;
           mz /= len;
-          this.player.x += mx * this.player.speed * dt;
-          this.player.z += mz * this.player.speed * dt;
-          this.player.walkPhase += dt * 11;
+          this.player.x += mx * moveSpeed * dt;
+          this.player.z += mz * moveSpeed * dt;
+          this.player.walkPhase += dt * (this.player.isAiming ? 6.4 : 11);
         } else {
           this.player.walkPhase = 0;
         }
@@ -993,21 +2333,71 @@ window.Game = window.Game || {};
         // Placement preview ghost
         const sel = this.inv.getSelectedItem();
         if (sel && G.ITEMS[sel.id].category === 'buildable') {
+          const bDef = G.ITEMS[sel.id];
           const gx = Math.round(this.mouse.worldX);
           const gz = Math.round(this.mouse.worldZ);
+          const underCap =
+            !bDef.maxPlaced ||
+            this.world.structures.filter((s) => s.itemId === sel.id).length < bDef.maxPlaced;
           const valid =
+            underCap &&
             Math.hypot(gx - this.player.x, gz - this.player.z) <= 11 &&
             this.world.canPlaceStructure(gx, gz);
-          this.world.updatePlacementGhost(G.ITEMS[sel.id].buildType, gx, gz, this.buildRotY, valid);
+          this.world.updatePlacementGhost(bDef.buildType, gx, gz, this.buildRotY, valid);
         } else {
           this.world.updatePlacementGhost(null);
         }
       }
 
-      // Timers
+      // Optional test dummy respawn countdown (only active when ?infect_ally=1)
+      if (this.net && this.net.peers.size > 0) {
+        for (const peer of this.net.peers.values()) {
+          if (!peer.isTestDummy) continue;
+          if (peer.respawning) {
+            peer.respawnFloat = Math.max(0, (peer.respawnFloat || 0) - dt);
+            peer.respawnLeft = Math.ceil(peer.respawnFloat);
+            if (peer.respawnFloat <= 0) {
+              peer.respawning = false;
+              peer.hp = peer.maxHp || 100;
+              peer.x = 0;
+              peer.z = 0.2;
+              peer.targetX = 0;
+              peer.targetZ = 0.2;
+              peer.mesh.visible = true;
+              if (peer.labelEl) {
+                peer.labelEl.classList.remove('infected');
+                peer.labelEl.textContent = peer.name;
+              }
+              G.sound.playRespawn();
+              this.world.spawnShockwaveRing(0, 0.2, 0.2, 0x6ee2ff, 2.8, 0.4);
+              this.ui.pushNotice(`${peer.name} が家から復活した！`, 'good');
+            }
+          }
+        }
+      }
+
+      // Timers & Recoil Recovery
       if (this.player.fireCooldown > 0) this.player.fireCooldown -= dt;
       if (this.player.invulnTimer > 0) this.player.invulnTimer -= dt;
       if (this.house.hitFlash > 0) this.house.hitFlash -= dt;
+
+      const recoilDecay = this.player.isAiming ? 0.42 : 0.22;
+      if (this.player.recoilSpread > 0) {
+        this.player.recoilSpread = Math.max(0, this.player.recoilSpread - dt * recoilDecay);
+      }
+      if (Math.abs(this.player.recoilKickYaw || 0) > 0.001) {
+        this.player.recoilKickYaw += (0 - this.player.recoilKickYaw) * Math.min(1, dt * 13);
+      } else {
+        this.player.recoilKickYaw = 0;
+      }
+
+      // Live reticle bloom & ADS indicator update!
+      if (this.ui && this.ui.updateReticleSpread) {
+        const curSpread = holdingGun
+          ? this.getCurrentGunSpread(activeSel, this.inv.getWeaponStats(activeSel))
+          : 0;
+        this.ui.updateReticleSpread(this.player.isAiming, curSpread, holdingGun);
+      }
 
       if (this.player.muzzleTimer > 0) {
         this.player.muzzleTimer -= dt;
@@ -1024,10 +2414,10 @@ window.Game = window.Game || {};
         }
       }
 
-      // Animate player mesh
+      // Animate player mesh (apply live horizontal recoil kick to character aim!)
       const pm = this.player.mesh;
       pm.position.set(this.player.x, 0, this.player.z);
-      pm.rotation.y = this.player.yaw;
+      pm.rotation.y = this.player.yaw + (this.player.recoilKickYaw || 0);
       const swingLeg = Math.sin(this.player.walkPhase) * 0.45;
       pm.userData.legL.rotation.x = swingLeg;
       pm.userData.legR.rotation.x = -swingLeg;
@@ -1039,6 +2429,15 @@ window.Game = window.Game || {};
       } else {
         pm.userData.armR.rotation.y = 0;
       }
+
+      // Snappy gun kickback recoil animation!
+      if (this.player.recoilAmount > 0.001) {
+        this.player.recoilAmount = Math.max(0, this.player.recoilAmount - dt * 9.5);
+      }
+      const rc = this.player.recoilAmount || 0;
+      pm.userData.weaponHolder.position.z = 0.55 - rc * 0.26;
+      pm.userData.weaponHolder.rotation.x = -rc * 0.32;
+      pm.userData.armR.rotation.x = -rc * 0.18;
 
       // 3) Wave progression & spawning (Authoritative host only when online)
       if (this.net.isHost()) {
@@ -1053,20 +2452,25 @@ window.Game = window.Game || {};
             if (this.spawnTimer <= 0) {
               const typeId = this.spawnQueue.shift();
               this.spawnZombie(typeId);
-              this.spawnTimer = Math.max(0.35, 1.4 - this.wave * 0.08);
+              const pCnt = this.getPlayerCount();
+              const baseInterval = Math.max(0.42, 1.65 - this.wave * 0.06);
+              this.spawnTimer = Math.max(0.14, baseInterval / (1 + (pCnt - 1) * 0.48));
             }
           } else if (this.zombies.length === 0) {
             // Wave cleared!
             this.score += this.wave * 300;
             this.ui.pushNotice(
-              `ウェーブ ${this.wave} クリア！準備時間 20秒（[G]で即開始）`,
+              `ウェーブ ${this.wave} クリア！準備時間 40秒（[G]で即開始）`,
               'good'
             );
             this.wave++;
             this.wavePhase = 'prep';
-            this.prepTimer = 20.0;
+            this.prepTimer = 40.0;
             // Replenish some trees and rocks between waves
             this.world.spawnResourceNodes(36, 22);
+            // Auto-save progress on every wave clear!
+            this.saveGame(true);
+            this.ui.pushNotice('進捗をオートセーブしました', 'info');
           }
         }
 
@@ -1092,7 +2496,7 @@ window.Game = window.Game || {};
       // 7) Update Online Co-op Sync & Peer Interpolation
       this.net.update(dt);
 
-      // 8) Update World lighting, camera, VFX
+      // 8) Update World lighting, camera, VFX & Night Vision parameters
       this.world.update(
         dt,
         { x: this.player.x, z: this.player.z },
@@ -1101,8 +2505,195 @@ window.Game = window.Game || {};
         this.inv.hasWeaponLight()
       );
 
+      // 8.5) Hide zombies outside the player's field of view at night!
+      for (let i = 0; i < this.zombies.length; i++) {
+        const z = this.zombies[i];
+        if (!z.mesh) continue;
+        z.mesh.visible = this.world.isPointInNightVision(z.x, z.z, z.radius * 0.8);
+      }
+
       // 9) Update HUD & Prompts
       this.ui.updateFrameHUD();
+    }
+
+    // --- 30-Second Auto-Rampage AI while Player is Infected (Zombified!) ---
+    updateInfectedPlayerAI(dt) {
+      this.player.infectedTimer -= dt;
+      if (this.player.infectedAttackCooldown > 0) {
+        this.player.infectedAttackCooldown -= dt;
+      }
+      if (this.player.infectedTimer <= 0) {
+        this.curePlayerInfection('natural');
+        return;
+      }
+
+      // Eerie biohazard spores floating off infected player
+      if (Math.random() < dt * 7) {
+        this.world.spawnParticles(
+          this.player.x + (Math.random() - 0.5) * 0.5,
+          1.25,
+          this.player.z + (Math.random() - 0.5) * 0.5,
+          0x6ae63e,
+          1,
+          1.3,
+          0.11
+        );
+      }
+
+      // 1) Pick target: nearest uninfected & living co-op player within 22m, otherwise the House!
+      let targetPeer = null;
+      let bestPeerDist = 22.0;
+      if (this.net && this.net.peers.size > 0) {
+        for (const peer of this.net.peers.values()) {
+          if (peer.infected || peer.respawning) continue;
+          const d = Math.hypot(peer.x - this.player.x, peer.z - this.player.z);
+          if (d < bestPeerDist) {
+            bestPeerDist = d;
+            targetPeer = peer;
+          }
+        }
+      }
+
+      const b = this.world.houseBounds;
+      let tx = 0;
+      let tz = 0;
+      if (targetPeer) {
+        tx = targetPeer.x;
+        tz = targetPeer.z;
+      } else if (this.player.insideHouse) {
+        // Inside the house: lunge at the north interior wall and smash the house!
+        tx = Math.max(-b.hw + 0.9, Math.min(b.hw - 0.9, this.player.x));
+        tz = -b.hd + 0.65;
+      } else {
+        // Outside: march straight toward the closest exterior wall of the house
+        tx = Math.max(-b.hw, Math.min(b.hw, this.player.x));
+        tz = Math.max(-b.hd, Math.min(b.hd, this.player.z));
+      }
+
+      const dx = tx - this.player.x;
+      const dz = tz - this.player.z;
+      const distTarget = Math.hypot(dx, dz);
+      if (distTarget > 0.05) {
+        this.player.yaw = Math.atan2(dx, dz);
+      }
+
+      // Check blocking wall/turret along the path
+      let blockingStruct = null;
+      for (const st of this.world.structures) {
+        if (!st.isWall && !st.isTurret) continue;
+        const dSt = Math.hypot(st.x - this.player.x, st.z - this.player.z);
+        if (dSt <= this.player.radius + st.radius + 0.65) {
+          blockingStruct = st;
+          break;
+        }
+      }
+
+      const nearHouseWall = this.player.insideHouse
+        ? Math.abs(this.player.z - (-b.hd + 0.65)) < 1.15
+        : Math.abs(this.player.x) <= b.hw + this.player.radius + 0.65 &&
+          Math.abs(this.player.z) <= b.hd + this.player.radius + 0.65;
+
+      const infectDmg = Math.round(14 + (this.wave - 1) * 3.5);
+
+      if (targetPeer && bestPeerDist <= 1.55) {
+        // Automatically attack uninfected ally!
+        this.player.walkPhase = 0;
+        if (this.player.infectedAttackCooldown <= 0) {
+          this.player.infectedAttackCooldown = 0.85;
+          this.player.swingTimer = 0.22;
+          G.sound.playSwing();
+          this.world.spawnSlashArc(this.player.x, this.player.z, this.player.yaw, 1.8, 0x76f048);
+          this.world.spawnParticles(targetPeer.x, 1.1, targetPeer.z, 0xd9382e, 6, 3.2, 0.14);
+          if (this.net && this.net.isOnline()) {
+            this.net.sendAction('peer_damage', {
+              targetId: targetPeer.id,
+              damage: infectDmg,
+              sourceType: 'infected_player',
+              canInfect: true,
+            });
+          }
+        }
+      } else if (!targetPeer && blockingStruct) {
+        // Smash blocking wall/turret!
+        this.player.walkPhase = 0;
+        if (this.player.infectedAttackCooldown <= 0) {
+          this.player.infectedAttackCooldown = 0.9;
+          this.player.swingTimer = 0.22;
+          G.sound.playSwing();
+          this.world.spawnSlashArc(this.player.x, this.player.z, this.player.yaw, 1.8, 0x76f048);
+          this.damageStructure(blockingStruct, infectDmg + 6, blockingStruct.x, blockingStruct.z);
+        }
+      } else if (!targetPeer && nearHouseWall) {
+        // Automatically smash the House!
+        this.player.walkPhase = 0;
+        if (this.player.infectedAttackCooldown <= 0) {
+          this.player.infectedAttackCooldown = 0.95;
+          this.player.swingTimer = 0.22;
+          G.sound.playSwing();
+          this.world.spawnSlashArc(this.player.x, this.player.z, this.player.yaw, 1.8, 0x76f048);
+          this.damageHouse(infectDmg + 8, this.player.x, this.player.z);
+        }
+      } else if (distTarget > 0.08) {
+        // Automatically shamble / chase target!
+        const spd = 5.2;
+        this.player.x += (dx / distTarget) * spd * dt;
+        this.player.z += (dz / distTarget) * spd * dt;
+        this.player.walkPhase += dt * 11;
+      }
+
+      // Resolve collisions & keep roof visibility updated
+      this.world.resolveEntityCollision(this.player, this.player.radius, !!targetPeer || this.player.insideHouse);
+      const nowInside = this.world.isPointInsideHouse(this.player.x, this.player.z);
+      if (nowInside !== this.player.insideHouse) {
+        this.player.insideHouse = nowInside;
+        this.world.setHouseRoofHidden(nowInside);
+      }
+    }
+
+    // --- Online Co-op Initial Join Sync (Existing Chest, Structures & Drops) ---
+    buildInitSyncData() {
+      return {
+        chest: this.inv.chest,
+        wallLevel: this.wallLevel || 0,
+        structures: this.world.structures.map((s) => ({
+          itemId: s.itemId,
+          x: s.x,
+          z: s.z,
+          rotY: s.rotY,
+          hp: s.hp,
+          wallLevel: s.wallLevel || 0,
+          isPerimeter: !!s.isPerimeter,
+        })),
+        drops: this.drops.map((d) => ({
+          id: d.id,
+          itemId: d.itemId,
+          count: d.count,
+          x: d.x,
+          z: d.z,
+        })),
+      };
+    }
+
+    applyInitSyncData(init) {
+      if (!init) return;
+      if (Array.isArray(init.chest)) {
+        this.inv.chest = init.chest;
+      }
+      if (init.wallLevel) this.wallLevel = init.wallLevel;
+      if (Array.isArray(init.structures)) {
+        init.structures.forEach((s) => {
+          const st = this.world.placeStructure(s.itemId, s.x, s.z, s.rotY, s.wallLevel || 0);
+          if (st) {
+            if (s.hp !== undefined) st.hp = s.hp;
+            if (s.isPerimeter) st.isPerimeter = true;
+          }
+        });
+      }
+      if (Array.isArray(init.drops)) {
+        init.drops.forEach((d) => {
+          this.spawnDrop(d.itemId, d.count, d.x, d.z, d.id, true);
+        });
+      }
     }
 
     // --- Online Co-op Host Snapshot & Guest Sync ---
@@ -1224,16 +2815,27 @@ window.Game = window.Game || {};
       } else if (action === 'place_structure') {
         this.world.placeStructure(payload.itemId, payload.x, payload.z, payload.rotY);
         G.sound.playBuild();
+      } else if (action === 'build_perimeter') {
+        if (payload.wallLevel) this.wallLevel = Math.max(this.wallLevel, payload.wallLevel);
+        this.world.buildPerimeterWalls(payload.itemId, payload.wallLevel || this.wallLevel || 1);
+        G.sound.playBuild();
+        const wDef = G.WALL_LEVELS[(this.wallLevel || 1) - 1];
+        this.ui.pushNotice(`味方が外周城壁 Lv.${this.wallLevel || 1}「${wDef ? wDef.name : '塀'}」を設置した！`, 'good');
+        if (this.modalOpen) this.ui.renderAll();
       } else if (action === 'house_upgrade') {
         if (payload.levelIndex > this.house.levelIndex) {
           this.house.levelIndex = payload.levelIndex;
           this.house.hp = payload.hp;
           this.house.maxHp = payload.maxHp;
+          if (payload.wallLevel) this.wallLevel = payload.wallLevel;
           this.inv.expandChest(G.HOUSE_LEVELS[payload.levelIndex].chestSlots);
           this.world.buildHouse(payload.levelIndex);
           this.world.setHouseRoofHidden(this.player.insideHouse);
+          if (this.wallLevel > 0) {
+            this.world.buildPerimeterWalls(this.wallLevel >= 20 ? 'stone_wall' : 'wood_wall', this.wallLevel);
+          }
           G.sound.playLevelUp();
-          this.ui.pushNotice(`味方が家を Lv.${payload.levelIndex + 1} に強化した！`, 'good');
+          this.ui.pushNotice(`味方が拠点を Lv.${payload.levelIndex + 1} に強化した！`, 'good');
           this.ui.renderAll();
         }
       } else if (action === 'house_repair') {
@@ -1242,6 +2844,58 @@ window.Game = window.Game || {};
       } else if (action === 'chest_sync' && Array.isArray(payload.chest)) {
         this.inv.chest = payload.chest;
         if (this.modalOpen) this.ui.renderAll();
+      } else if (action === 'drop_spawn') {
+        if (!this.drops.some((d) => d.id === payload.id)) {
+          this.spawnDrop(payload.itemId, payload.count, payload.x, payload.z, payload.id, true);
+        }
+      } else if (action === 'drop_pickup') {
+        const idx = this.drops.findIndex((d) => d.id === payload.id);
+        if (idx !== -1) {
+          this.world.scene.remove(this.drops[idx].mesh);
+          this.drops.splice(idx, 1);
+        }
+      } else if (action === 'peer_damage') {
+        if (this.net.clientId && payload.targetId === this.net.clientId && this.state === 'playing') {
+          this.damagePlayer(payload.damage || 10, {
+            sourceType: payload.sourceType || 'normal',
+            canInfect: payload.canInfect !== false,
+          });
+        }
+      } else if (action === 'damage_infected_peer') {
+        if (
+          this.net.clientId &&
+          payload.targetId === this.net.clientId &&
+          this.state === 'playing' &&
+          this.player.infected
+        ) {
+          this.damagePlayer(payload.damage || 15, {
+            fromPlayerKill: true,
+            killerName: payload.killerName || '仲間',
+          });
+        }
+      } else if (action === 'cure_peer') {
+        if (this.net.clientId && payload.targetId === this.net.clientId && this.state === 'playing') {
+          this.curePlayerInfection('medkit', payload.healerName || '仲間');
+        }
+      } else if (action === 'peer_infected') {
+        if (this.ui) {
+          this.ui.pushNotice(
+            `☣ ${payload.name || '仲間'} がゾンビに感染した！回復薬で [E] 治療するか撃って止めろ！`,
+            'warn'
+          );
+        }
+      } else if (action === 'peer_killed_respawn') {
+        if (this.ui) {
+          this.ui.pushNotice(
+            `${payload.name || '仲間'}（感染）が ${payload.killerName || '仲間'} に鎮圧された！60秒後に家から復活します`,
+            'info'
+          );
+        }
+      } else if (action === 'damage_structure') {
+        const st = this.world.structures.find((s) => s.id === payload.id);
+        if (st) this.damageStructure(st, payload.dmg || 10, payload.x, payload.z, true);
+      } else if (action === 'damage_house' && this.net.isHost()) {
+        this.damageHouse(payload.dmg || 10, payload.x || 0, payload.z || 0, true);
       }
     }
 
@@ -1254,7 +2908,7 @@ window.Game = window.Game || {};
           continue;
         }
 
-        // Turret auto-fire
+        // Turret auto-fire (Strict line-of-sight blocked by Walls, House & Props + wear per shot!)
         if (s.isTurret) {
           if (s.cooldown > 0) s.cooldown -= dt;
           const def = G.ITEMS[s.itemId];
@@ -1262,22 +2916,53 @@ window.Game = window.Game || {};
           let bestDist = def.range;
           for (const z of this.zombies) {
             if (z.dead) continue;
-            const d = Math.hypot(z.x - s.x, z.z - s.z);
-            if (d < bestDist) {
+            const dx = z.x - s.x;
+            const dz = z.z - s.z;
+            const d = Math.hypot(dx, dz);
+            if (d < bestDist && d > 0.1) {
+              // Check line-of-sight: walls, house exterior walls & trucks block turret fire!
+              const obs = this.world.raycastObstacle(s.x, s.z, dx / d, dz / d, d);
+              if (obs && obs.dist < d - z.radius * 0.5) continue;
               bestDist = d;
               nearest = z;
             }
           }
           if (nearest) {
-            const ang = Math.atan2(nearest.x - s.x, nearest.z - s.z);
+            const dx = nearest.x - s.x;
+            const dz = nearest.z - s.z;
+            const d = Math.hypot(dx, dz) || 1;
+            const nx = dx / d;
+            const nz = dz / d;
+            const ang = Math.atan2(nx, nz);
             if (s.mesh.userData.turretHead) {
               s.mesh.userData.turretHead.rotation.y = ang;
             }
             if (s.cooldown <= 0) {
               s.cooldown = def.fireRate;
-              G.sound.playShoot('smg');
-              this.world.spawnTracer(s.x, 1.2, s.z, nearest.x, 1.0, nearest.z, 0x7fd4ff);
-              this.damageZombie(nearest, def.damage, Math.sin(ang), Math.cos(ang));
+              // Final safety raycast so bullets never pass through newly placed walls or house!
+              const fireObs = this.world.raycastObstacle(s.x, s.z, nx, nz, d);
+              const muzzleX = s.x + nx * 0.55;
+              const muzzleZ = s.z + nz * 0.55;
+              G.sound.playShoot('handgun');
+              this.world.spawnMuzzleVfx(muzzleX, 1.18, muzzleZ, ang, 0x9bdcff, false);
+
+              if (fireObs && fireObs.dist < d - nearest.radius * 0.5) {
+                this.world.spawnTracer(muzzleX, 1.18, muzzleZ, fireObs.x, 1.05, fireObs.z, 0x7fd4ff, 0.055, 0.08);
+                this.world.spawnDirectionalSpray(fireObs.x, 1.05, fireObs.z, -nx, -nz, 0xffe484, 4, 3.6, 0.09, true);
+              } else {
+                this.world.spawnTracer(muzzleX, 1.18, muzzleZ, nearest.x, 1.0, nearest.z, 0x7fd4ff, 0.055, 0.08);
+                this.damageZombie(nearest, def.damage, nx * 0.45, nz * 0.45, false, 'turret');
+              }
+
+              // Each shot wears down the turret slightly so turrets cannot solo forever
+              s.hp -= def.wearPerShot || 2.2;
+              if (s.hp <= 0) {
+                this.world.spawnParticles(s.x, 0.9, s.z, 0x6d7b8a, 14, 4.0, 0.18);
+                this.world.removeStructure(s);
+                if (this.ui) {
+                  this.ui.pushNotice('セントリータレットが消耗して停止した', 'warn');
+                }
+              }
             }
           }
         }
@@ -1298,6 +2983,20 @@ window.Game = window.Game || {};
         if (z.rootTimer > 0) z.rootTimer -= dt;
         if (z.slowTimer > 0) z.slowTimer -= dt;
         if (z.hitFlash > 0) z.hitFlash -= dt;
+
+        // Burn DoT from Flamethrower!
+        if (z.burnTimer > 0) {
+          z.burnTimer -= dt;
+          z.hp -= (z.burnDps || 18) * dt;
+          if (Math.random() < dt * 8) {
+            this.world.spawnParticles(z.x, 1.15, z.z, 0xff7b29, 1, 1.6, 0.14);
+          }
+          if (z.hp <= 0) {
+            this.damageZombie(z, 1, 0, 0);
+            this.zombies.splice(i, 1);
+            continue;
+          }
+        }
 
         // Check traps under zombie
         for (let ti = this.world.structures.length - 1; ti >= 0; ti--) {
@@ -1322,6 +3021,7 @@ window.Game = window.Game || {};
               break;
             } else if (st.type === 'landmine') {
               G.sound.playExplosion();
+              this.world.triggerFlashLight(st.x, 1.4, st.z, 0xff6e24, 7.8, 0.32, 24);
               this.world.spawnParticles(st.x, 0.6, st.z, 0xff7b29, 24, 7.5, 0.25);
               this.world.spawnParticles(st.x, 0.6, st.z, 0x3b3b3b, 14, 5.0, 0.28);
               for (const oz of this.zombies) {
@@ -1344,17 +3044,42 @@ window.Game = window.Game || {};
         }
 
         // Target selection:
-        // If player is outside and nearby (< 9.5m), chase player; otherwise march directly to the House!
-        const distPlayer = Math.hypot(this.player.x - z.x, this.player.z - z.z);
+        // Nearest outdoor player (host OR online allies) within 9.5m; otherwise march directly to the House!
+        let bestTargetDist = 9.5;
         let targetX = 0;
         let targetZ = 0;
-        let targetingPlayer = false;
+        let targetingSelf = false;
+        let targetPeerId = null;
 
-        if (!this.player.insideHouse && distPlayer < 9.5) {
+        const distSelf = Math.hypot(this.player.x - z.x, this.player.z - z.z);
+        if (
+          !this.player.insideHouse &&
+          !this.player.infected &&
+          this.player.deadRespawnTimer <= 0 &&
+          distSelf < bestTargetDist
+        ) {
+          bestTargetDist = distSelf;
           targetX = this.player.x;
           targetZ = this.player.z;
-          targetingPlayer = true;
-        } else {
+          targetingSelf = true;
+        }
+
+        if (this.net && this.net.isOnline()) {
+          for (const peer of this.net.peers.values()) {
+            if (peer.infected || peer.respawning) continue;
+            if (this.world.isPointInsideHouse(peer.x, peer.z)) continue;
+            const dPeer = Math.hypot(peer.x - z.x, peer.z - z.z);
+            if (dPeer < bestTargetDist) {
+              bestTargetDist = dPeer;
+              targetX = peer.x;
+              targetZ = peer.z;
+              targetingSelf = false;
+              targetPeerId = peer.id;
+            }
+          }
+        }
+
+        if (!targetingSelf && !targetPeerId) {
           // Closest point on house exterior wall
           targetX = Math.max(-b.hw, Math.min(b.hw, z.x));
           targetZ = Math.max(-b.hd, Math.min(b.hd, z.z));
@@ -1381,11 +3106,22 @@ window.Game = window.Game || {};
           Math.abs(z.x) <= b.hw + z.radius + 0.45 &&
           Math.abs(z.z) <= b.hd + z.radius + 0.45;
 
-        if (targetingPlayer && distPlayer <= z.radius + this.player.radius + 0.45) {
-          // Attack Player
+        if (targetingSelf && distSelf <= z.radius + this.player.radius + 0.45) {
+          // Attack Local Host Player (can infect!)
           if (z.attackCooldown <= 0) {
             z.attackCooldown = z.attackRate;
-            this.damagePlayer(z.damage);
+            this.damagePlayer(z.damage, { sourceType: z.typeId, canInfect: true });
+          }
+        } else if (targetPeerId && bestTargetDist <= z.radius + this.player.radius + 0.55) {
+          // Attack Online Co-op Ally (can infect!)
+          if (z.attackCooldown <= 0) {
+            z.attackCooldown = z.attackRate;
+            this.net.sendAction('peer_damage', {
+              targetId: targetPeerId,
+              damage: z.damage,
+              sourceType: z.typeId,
+              canInfect: true,
+            });
           }
         } else if (blockingStruct) {
           // Attack Wall / Turret
@@ -1440,9 +3176,21 @@ window.Game = window.Game || {};
 
         this.world.resolveEntityCollision(z, z.radius, false);
 
-        // Sync zombie mesh
+        // Sync zombie mesh + Hit Flash & Flinch Recoil animation!
         z.mesh.position.set(z.x, 0, z.z);
         z.mesh.rotation.y = z.yaw;
+        G.Voxels.setZombieHitFlash(z.mesh, z.hitFlash > 0);
+        const baseS = z.mesh.userData.baseScale || (z.def.scale || 1);
+        if (z.flinchTimer > 0) {
+          z.flinchTimer = Math.max(0, z.flinchTimer - dt);
+          const ft = z.flinchTimer / 0.16;
+          z.mesh.rotation.x = -Math.sin(ft * Math.PI) * 0.32;
+          const squash = 1 + Math.sin(ft * Math.PI) * 0.09;
+          z.mesh.scale.set(baseS * squash, baseS * (2 - squash), baseS * squash);
+        } else {
+          z.mesh.rotation.x = 0;
+          z.mesh.scale.set(baseS, baseS, baseS);
+        }
         const swing = z.rootTimer > 0 ? 0 : Math.sin(z.walkPhase) * 0.55;
         if (z.mesh.userData.legL) z.mesh.userData.legL.rotation.x = swing;
         if (z.mesh.userData.legR) z.mesh.userData.legR.rotation.x = -swing;
@@ -1451,23 +3199,45 @@ window.Game = window.Game || {};
       }
     }
 
-    damagePlayer(rawDmg) {
-      if (this.player.invulnTimer > 0) return;
+    damagePlayer(rawDmg, opts) {
+      if (this.player.deadRespawnTimer > 0) return;
+      const fromPlayerKill = !!(opts && opts.fromPlayerKill);
+      if (!fromPlayerKill && this.player.invulnTimer > 0) return;
+      if (fromPlayerKill && this.player.invulnTimer > 0.18) return;
+
       const def = this.inv.getTotalDefense();
-      const finalDmg = Math.max(1, Math.round(rawDmg * (1 - def)));
+      const finalDmg = Math.max(1, Math.round(rawDmg * (1 - def * (fromPlayerKill ? 0.5 : 1))));
       this.player.hp = Math.max(0, this.player.hp - finalDmg);
-      this.player.invulnTimer = 0.25;
+      this.player.invulnTimer = fromPlayerKill ? 0.06 : 0.25;
       G.sound.playHit();
       this.world.spawnParticles(this.player.x, 1.1, this.player.z, 0xd9382e, 6, 3, 0.14);
       this.ui.flashDamage();
       this.ui.renderStatusHUD();
 
       if (this.player.hp <= 0) {
+        if (fromPlayerKill && this.player.infected) {
+          // Killed by an ally while zombified -> respawn at the house after 60 seconds!
+          this.startInfectedRespawn(opts.killerName);
+          return;
+        }
         this.triggerGameOver('プレイヤーが力尽きた...');
+        return;
+      }
+
+      // Low-chance zombie infection roll: Online Co-op (2+ players) ONLY — disabled in Solo mode!
+      const isOnlineCoop = this.net && this.net.isOnline() && this.getPlayerCount() >= 2;
+      if (isOnlineCoop && opts && opts.canInfect && !this.player.infected) {
+        const infectChance = this.computeInfectionChance(opts.sourceType || 'normal');
+        if (Math.random() < infectChance) {
+          this.infectPlayer(30.0);
+        }
       }
     }
 
-    damageHouse(dmg, hitX, hitZ) {
+    damageHouse(dmg, hitX, hitZ, fromRemote) {
+      if (!fromRemote && this.net.isOnline() && !this.net.isHost()) {
+        this.net.sendAction('damage_house', { dmg, x: hitX || 0, z: hitZ || 0 });
+      }
       this.house.hp = Math.max(0, this.house.hp - dmg);
       this.house.hitFlash = 0.25;
       G.sound.playHouseHit();
@@ -1493,17 +3263,8 @@ window.Game = window.Game || {};
       this.lastTime = now;
 
       if (this.state === 'title') {
-        // Gentle diorama idle camera around the barrack house on title screen (like the video!)
-        const t = now * 0.00025;
-        this.world.camera.position.set(Math.sin(t) * 5, 19.5, 11.5 + Math.cos(t) * 2);
-        this.world.camera.lookAt(0, 0.5, 0);
-        this.world.setNightMode(true);
-        this.world.nightFactor = 0.68;
-        if (this.world.houseGroup && this.world.houseGroup.userData.baseLights) {
-          this.world.houseGroup.userData.baseLights.forEach((pt) => (pt.intensity = 2.1));
-        }
-        this.world.ambientLight.intensity = 0.22;
-        this.world.sunLight.intensity = 0.25;
+        // Gentle diorama idle camera & dynamic moonlight around the barrack house on title screen
+        this.world.updateTitleAtmosphere(dt, now);
         this.world.render();
       } else if (this.state === 'playing') {
         this.updatePlaying(dt);

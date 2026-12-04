@@ -4,38 +4,77 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VOXEL BARRACK DEFENSE - 拠点防衛サバイバル</title>
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css?v=253" />
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
   <div id="damage-vignette"></div>
-  <div id="aim-reticle" class="hidden"><div class="reticle-dot"></div></div>
+  <div id="infection-vignette"></div>
+  <div id="status-banner" class="status-banner hidden"></div>
+  <div id="aim-reticle" class="hidden">
+    <div class="reticle-dot"></div>
+    <div class="reticle-hitmark" id="reticle-hitmark">
+      <span></span><span></span><span></span><span></span>
+    </div>
+  </div>
+  <div id="damage-numbers"></div>
 
   <!-- ================= TITLE SCREEN (Matches Video Layout) ================= -->
   <div id="title-screen" class="screen-overlay">
     <div class="title-left-column">
-      <div class="title-eyebrow">VOXEL BARRACK DEFENSE</div>
+      <div class="title-eyebrow">
+        <span>VOXEL BARRACK DEFENSE</span>
+        <span class="title-version-badge">Ver. 2.5.1</span>
+      </div>
       <h1 class="title-heading">バラック・<br />ディフェンス</h1>
       <p class="title-sub">家を守り抜き、素材を集めて要塞化せよ。</p>
 
       <div class="voxel-panel title-card">
         <label class="field-label" for="callsign-input">コールサイン</label>
         <input id="callsign-input" class="voxel-input" type="text" value="兵士" maxlength="14" />
-        <button id="btn-start-game" class="voxel-btn voxel-btn-primary">ソロで出撃</button>
+
+        <!-- Continue Saved Game Box (shown automatically when a save exists) -->
+        <div id="save-resume-box" class="save-resume-box hidden">
+          <div class="save-meta-row">
+            <span class="save-badge">セーブあり</span>
+            <span id="save-meta-text" class="save-meta-text">Wave 1 ・ 拠点 Lv.1</span>
+          </div>
+          <div class="save-btn-row">
+            <button id="btn-continue-solo" class="voxel-btn voxel-btn-amber" style="flex:1;">続きから再開（ソロ）</button>
+            <button id="btn-delete-save" class="voxel-btn voxel-btn-mini" title="セーブデータを削除">削除</button>
+          </div>
+        </div>
+
+        <button id="btn-start-game" class="voxel-btn voxel-btn-primary">はじめから（ソロで出撃）</button>
 
         <div class="online-divider"></div>
-        <label class="field-label" for="server-url-input">オンラインサーバー（協力プレイ）</label>
-        <input id="server-url-input" class="voxel-input" type="text" placeholder="wss://example.com:8787" value="ws://localhost:8787" />
-        <button id="btn-connect-server" class="voxel-btn">サーバーに接続</button>
-        <div id="online-status-msg" class="online-status-msg">サーバー未接続時はソロで遊べます。</div>
-        <div id="room-list-box" class="room-list-box hidden"></div>
+        <div class="online-section-title">オンライン協力プレイ（最大8人）</div>
+        <div class="online-create-row">
+          <button id="btn-create-room" class="voxel-btn voxel-btn-green" style="flex:1;">部屋を作る（コード発行）</button>
+          <button id="btn-create-room-save" class="voxel-btn voxel-btn-amber voxel-btn-mini hidden" title="セーブデータからオンライン部屋を作成">続きで部屋作成</button>
+        </div>
+
+        <div class="room-code-join-row">
+          <input id="room-code-input" class="voxel-input room-code-input" type="text" placeholder="部屋コード (例: K7M4P2)" maxlength="24" autocomplete="off" />
+          <button id="btn-join-code" class="voxel-btn">参加</button>
+        </div>
+        <div id="online-status-msg" class="online-status-msg">部屋を作るとコードが発行されます。友達に伝えるだけで合流可能！</div>
+
+        <details class="advanced-server-box">
+          <summary>詳細設定：専用WebSocketサーバー接続</summary>
+          <div class="advanced-server-inner">
+            <input id="server-url-input" class="voxel-input" type="text" placeholder="wss://example.com:8787" value="ws://localhost:8787" />
+            <button id="btn-connect-server" class="voxel-btn voxel-btn-mini">サーバーに接続</button>
+            <div id="room-list-box" class="room-list-box hidden"></div>
+          </div>
+        </details>
       </div>
 
       <div class="controls-legend">
         <div><span>WASD</span> 移動</div>
         <div><span>マウス</span> 照準</div>
         <div><span>左クリック</span> 射撃・採掘・設置</div>
-        <div><span>右クリック</span> 回復・塀回転</div>
+        <div><span>右クリック</span> 狙い撃ち(長押し)・回復・回転</div>
         <div><span>R</span> リロード / 回転</div>
         <div><span>1~6 / ホイール</span> 切替</div>
         <div><span>F</span> アイテム拾う</div>
@@ -44,6 +83,7 @@
         <div><span>Esc</span> メニュー</div>
       </div>
     </div>
+    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.5.1</div>
   </div>
 
   <!-- ================= IN-GAME HUD ================= -->
@@ -85,20 +125,32 @@
       </div>
     </div>
 
-    <!-- Top Right: Event Feed & Mute -->
+    <!-- Top Right: Room Code Copy, Event Feed & Mute -->
     <div class="hud-top-right">
-      <button id="btn-mute" class="voxel-btn voxel-btn-mini" title="効果音 ON/OFF">音: ON</button>
+      <div class="hud-top-right-btns">
+        <button id="hud-room-code-btn" class="voxel-btn voxel-btn-mini room-code-pill hidden" title="クリックで部屋コードをコピー">
+          コード: <strong id="hud-room-code-val">------</strong> <span class="copy-tag">コピー</span>
+        </button>
+        <button id="btn-mute" class="voxel-btn voxel-btn-mini" title="効果音 ON/OFF">音: ON</button>
+      </div>
       <div id="notice-feed"></div>
     </div>
 
     <!-- Center Bottom Context Prompt -->
     <div id="world-prompt" class="hidden"></div>
 
+    <!-- 3D Projected World Station Labels (Chest & Crafting Workbench) -->
+    <div id="station-label-chest" class="world-station-tag hidden"></div>
+    <div id="station-label-bench" class="world-station-tag hidden"></div>
+
+    <!-- 3D Projected Floor Loot Labels (Icon + Name + Count + Rarity) -->
+    <div id="loot-labels"></div>
+
     <!-- Bottom Left: Vertical Weapon/Item Hotbar (Video Layout) -->
     <div class="hud-bottom-left">
       <div id="hotbar-list" class="hotbar-vertical"></div>
       <div class="hud-keyhints">
-        [ホイール / 1~6] 切替 ・ [Tab] インベントリ ・ [R] リロード/回転 ・ [F] 拾う ・ [E] 室内設備
+        [右長押し] 狙い撃ち ・ [1~6] 切替 ・ [Tab] 荷物 ・ [R] 装填 ・ [F] 拾う ・ [E] チェスト/作業台
       </div>
     </div>
 
@@ -107,7 +159,7 @@
 
     <!-- Bottom Right: Active Weapon / Ammo / Inside House Indicator -->
     <div class="hud-bottom-right">
-      <div id="inside-house-badge" class="hidden">家の中（屋根透過中） [E] チェスト / 作業台</div>
+      <div id="inside-house-badge" class="hidden">家の中（左: チェスト / 右: クラフト作業台）[E] で開く</div>
       <div class="voxel-panel ammo-panel" id="hud-ammo-panel">
         <div class="ammo-weapon-name" id="hud-weapon-name">ハンドガン</div>
         <div class="ammo-attachments" id="hud-weapon-atts"></div>
@@ -130,9 +182,9 @@
         <div class="modal-tabs">
           <button class="modal-tab active" data-tab="inventory">インベントリ</button>
           <button class="modal-tab" data-tab="chest" id="tab-btn-chest">家のチェスト</button>
-          <button class="modal-tab" data-tab="craft">クラフト（塀・罠・道具・パーツ）</button>
-          <button class="modal-tab" data-tab="house">家の強化・修理</button>
-          <button class="modal-tab" data-tab="custom">武器アタッチメント</button>
+          <button class="modal-tab" data-tab="craft">クラフト</button>
+          <button class="modal-tab" data-tab="house">城・城壁の強化 (Lv.100)</button>
+          <button class="modal-tab" data-tab="custom">武器・防具強化＆カスタム</button>
         </div>
         <button id="btn-close-modal" class="voxel-btn voxel-btn-mini">閉じる [Esc]</button>
       </div>
@@ -159,8 +211,9 @@
               <div class="craft-filter-btns">
                 <button class="craft-cat active" data-cat="all">すべて</button>
                 <button class="craft-cat" data-cat="defense">塀・罠</button>
+                <button class="craft-cat" data-cat="weapon">武器</button>
                 <button class="craft-cat" data-cat="tool">ツール</button>
-                <button class="craft-cat" data-cat="attachment">アタッチメント</button>
+                <button class="craft-cat" data-cat="attachment">パーツ</button>
                 <button class="craft-cat" data-cat="supply">弾薬・装備</button>
               </div>
             </div>
@@ -168,19 +221,20 @@
             <div id="craft-list" class="craft-list"></div>
           </div>
 
-          <!-- House Upgrade View -->
+          <!-- House & Perimeter Wall Upgrade View -->
           <div id="pane-house" class="tab-pane hidden">
             <div class="pane-title-row">
-              <h3>家のレベルアップ・修理</h3>
+              <h3>拠点（家→お城）＆ 外周城壁の強化</h3>
+              <span class="pane-hint">最大 Lv.100 まで進化！</span>
             </div>
             <div id="house-upgrade-content" class="house-upgrade-content"></div>
           </div>
 
-          <!-- Weapon Attachment Customizer View -->
+          <!-- Weapon & Armor Upgrade + Attachment Customizer View -->
           <div id="pane-custom" class="tab-pane hidden">
             <div class="pane-title-row">
-              <h3>武器アタッチメント装着</h3>
-              <span class="pane-hint">インベントリで直接ドラッグ装着も可能</span>
+              <h3>武器・防具・ツールの強化 ＆ カスタム</h3>
+              <span class="pane-hint">最大 Lv.100 / アタッチメント着脱対応</span>
             </div>
             <div id="custom-weapon-content" class="custom-weapon-content"></div>
           </div>
@@ -255,9 +309,17 @@
   <div id="pause-modal" class="modal-backdrop hidden">
     <div class="voxel-panel small-modal">
       <h2>メニュー</h2>
+      <div id="pause-room-code-box" class="pause-room-code-box hidden">
+        <span>部屋コード（友達に共有）</span>
+        <button id="btn-pause-copy-code" class="voxel-btn voxel-btn-green">
+          <strong id="pause-room-code-val">------</strong> をコピー
+        </button>
+      </div>
       <button id="btn-resume" class="voxel-btn voxel-btn-primary">再開</button>
+      <button id="btn-save-now" class="voxel-btn voxel-btn-amber">現在の状態をセーブ</button>
+      <button id="btn-save-and-title" class="voxel-btn voxel-btn-green">セーブしてタイトルへ戻る</button>
       <button id="btn-restart-pause" class="voxel-btn">最初からやり直す</button>
-      <button id="btn-to-title" class="voxel-btn">タイトルへ戻る</button>
+      <button id="btn-to-title" class="voxel-btn">セーブせずタイトルへ</button>
     </div>
   </div>
 
@@ -281,13 +343,15 @@
 
   <!-- Scripts (works both on http://localhost and file://) -->
   <script src="lib/three.min.js"></script>
-  <script src="js/data.js"></script>
-  <script src="js/sound.js"></script>
-  <script src="js/inventory.js"></script>
-  <script src="js/voxels.js"></script>
-  <script src="js/world.js"></script>
-  <script src="js/net.js"></script>
-  <script src="js/game.js"></script>
-  <script src="js/ui.js"></script>
+  <script src="lib/peerjs.min.js"></script>
+  <script src="js/data.js?v=253"></script>
+  <script src="js/sound.js?v=253"></script>
+  <script src="js/inventory.js?v=253"></script>
+  <script src="js/voxels.js?v=253"></script>
+  <script src="js/postfx.js?v=253"></script>
+  <script src="js/world.js?v=253"></script>
+  <script src="js/net.js?v=253"></script>
+  <script src="js/game.js?v=253"></script>
+  <script src="js/ui.js?v=253"></script>
 </body>
 </html>
