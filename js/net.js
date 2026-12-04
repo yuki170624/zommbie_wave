@@ -128,10 +128,14 @@ window.Game = window.Game || {};
       this.ws.onmessage = (ev) => {
         if (this.closed) return;
         const incoming = new Uint8Array(ev.data);
-        const merged = new Uint8Array(this.rxBuf.length + incoming.length);
-        merged.set(this.rxBuf, 0);
-        merged.set(incoming, this.rxBuf.length);
-        this.rxBuf = merged;
+        if (this.rxBuf.length === 0) {
+          this.rxBuf = incoming;
+        } else {
+          const merged = new Uint8Array(this.rxBuf.length + incoming.length);
+          merged.set(this.rxBuf, 0);
+          merged.set(incoming, this.rxBuf.length);
+          this.rxBuf = merged;
+        }
         this.parseBuffer();
       };
 
@@ -151,17 +155,20 @@ window.Game = window.Game || {};
     }
 
     parseBuffer() {
-      while (this.rxBuf.length >= 2) {
+      let offset = 0;
+      const buf = this.rxBuf;
+      const totalLen = buf.length;
+      while (totalLen - offset >= 2) {
         let mult = 1;
         let remLen = 0;
-        let idx = 1;
+        let idx = offset + 1;
         let incomplete = false;
         while (true) {
-          if (idx >= this.rxBuf.length) {
+          if (idx >= totalLen) {
             incomplete = true;
             break;
           }
-          const digit = this.rxBuf[idx++];
+          const digit = buf[idx++];
           remLen += (digit & 0x7f) * mult;
           if ((digit & 0x80) === 0) break;
           mult *= 128;
@@ -170,35 +177,42 @@ window.Game = window.Game || {};
             return;
           }
         }
-        if (incomplete || this.rxBuf.length < idx + remLen) break;
+        if (incomplete || totalLen < idx + remLen) break;
 
-        const firstByte = this.rxBuf[0];
+        const firstByte = buf[offset];
         const pktType = (firstByte >> 4) & 0x0f;
-        const body = this.rxBuf.subarray(idx, idx + remLen);
-        this.rxBuf = this.rxBuf.slice(idx + remLen);
+        const bodyStart = idx;
+        const bodyEnd = idx + remLen;
+        offset = bodyEnd;
 
         if (pktType === 2) {
           // CONNACK
-          if (body.length >= 2 && body[1] === 0) {
+          if (remLen >= 2 && buf[bodyStart + 1] === 0) {
             this.connected = true;
             this.startPing();
             this.onConnect();
           } else {
             this.onError(new Error('MQTT CONNACK rejected'));
             this.close();
+            return;
           }
         } else if (pktType === 3) {
           // PUBLISH
           const qos = (firstByte >> 1) & 0x03;
-          if (body.length >= 2) {
-            const topicLen = (body[0] << 8) | body[1];
-            let pOff = 2 + topicLen;
-            const topic = textDec.decode(body.subarray(2, pOff));
+          if (remLen >= 2) {
+            const topicLen = (buf[bodyStart] << 8) | buf[bodyStart + 1];
+            let pOff = bodyStart + 2 + topicLen;
+            const topic = textDec.decode(buf.subarray(bodyStart + 2, pOff));
             if (qos > 0) pOff += 2;
-            const payloadStr = textDec.decode(body.subarray(pOff));
+            const payloadStr = textDec.decode(buf.subarray(pOff, bodyEnd));
             this.onMessage(topic, payloadStr);
           }
         }
+      }
+      if (offset === totalLen) {
+        this.rxBuf = new Uint8Array(0);
+      } else if (offset > 0) {
+        this.rxBuf = buf.slice(offset);
       }
     }
 
@@ -233,8 +247,10 @@ window.Game = window.Game || {};
       } catch {}
     }
 
-    publish(topic, payloadObj) {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    publish(topic, payloadObj, skipIfCongested) {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+      // Backpressure guard: drop non-critical snapshots if TCP send buffer is backing up!
+      if (skipIfCongested && this.ws.bufferedAmount > 12288) return false;
       const topicField = TinyMqttWss.encodeUtf8Field(topic);
       const payloadBytes = textEnc.encode(
         typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj)
@@ -242,7 +258,10 @@ window.Game = window.Game || {};
       const pkt = TinyMqttWss.buildPacket(0x30, [topicField, payloadBytes]);
       try {
         this.ws.send(pkt);
-      } catch {}
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     close() {
@@ -288,6 +307,11 @@ window.Game = window.Game || {};
       this.stateSendTimer = 0;
       this.snapshotSendTimer = 0;
       this.guestSweepTimer = 0;
+      this.actionQueue = [];
+      this.actionFlushTimer = 0;
+      this._tmpV = new THREE.Vector3();
+      this._lastSentStateKey = '';
+      this._idleStateTimer = 0;
       window.addEventListener('beforeunload', () => this.disconnect());
     }
 
@@ -503,6 +527,18 @@ window.Game = window.Game || {};
         return;
       }
 
+      if (msg.type === 'action_batch' && Array.isArray(msg.items)) {
+        for (let i = 0; i < msg.items.length; i++) {
+          const it = msg.items[i];
+          if (it) this.game.handleRemoteAction(cid, it.a, it.p);
+        }
+        this.broadcastToGuests(
+          { type: 'action_batch', from: cid, items: msg.items },
+          cid
+        );
+        return;
+      }
+
       if (msg.type === 'leave') {
         this.wssGuests.delete(cid);
         this.removePeer(cid);
@@ -620,6 +656,19 @@ window.Game = window.Game || {};
           );
           return;
         }
+        if (msg.type === 'bc_action_batch' && msg.clientId && Array.isArray(msg.items)) {
+          const entry = this.bcGuests.get(msg.clientId);
+          if (entry) entry.lastSeen = performance.now();
+          for (let i = 0; i < msg.items.length; i++) {
+            const it = msg.items[i];
+            if (it) this.game.handleRemoteAction(msg.clientId, it.a, it.p);
+          }
+          this.broadcastToGuests(
+            { type: 'action_batch', from: msg.clientId, items: msg.items },
+            msg.clientId
+          );
+          return;
+        }
         if (msg.type === 'bc_leave' && msg.clientId) {
           const entry = this.bcGuests.get(msg.clientId);
           if (!entry) return;
@@ -634,11 +683,11 @@ window.Game = window.Game || {};
       };
     }
 
-    broadcastToGuests(obj, excludeId) {
+    broadcastToGuests(obj, excludeId, skipIfCongested) {
       if (this.mqtt && this.mqtt.connected && this.isHost() && this.roomCode) {
         const packet = Object.assign({}, obj);
         if (excludeId) packet.excludeId = excludeId;
-        this.mqtt.publish(this.topicToGuests(this.roomCode), packet);
+        this.mqtt.publish(this.topicToGuests(this.roomCode), packet, !!skipIfCongested);
       }
       if (this.bc && this.isHost()) {
         try {
@@ -973,12 +1022,15 @@ window.Game = window.Game || {};
       this.roomName = '';
       this.roomCode = '';
       this.hostId = null;
+      this.actionQueue = [];
+      this._lastSentStateKey = '';
       this.clearAllPeers();
     }
 
-    send(obj) {
+    send(obj, skipIfCongested) {
       if (this.mode === 'ws') {
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          if (skipIfCongested && this.ws.bufferedAmount > 12288) return;
           this.ws.send(JSON.stringify(obj));
         }
         return;
@@ -995,6 +1047,12 @@ window.Game = window.Game || {};
               action: obj.action,
               payload: obj.payload,
             });
+          } else if (obj.type === 'action_batch') {
+            this.bc.postMessage({
+              type: 'bc_action_batch',
+              clientId: this.clientId,
+              items: obj.items,
+            });
           }
         } catch {}
         return;
@@ -1008,20 +1066,26 @@ window.Game = window.Game || {};
               id: 'host',
               name: this.game.playerName,
               state: obj.state,
-            });
+            }, null, !!skipIfCongested);
           } else if (obj.type === 'action') {
             this.broadcastToGuests({
               type: 'action',
               from: 'host',
               action: obj.action,
               payload: obj.payload,
-            });
+            }, null, !!skipIfCongested);
+          } else if (obj.type === 'action_batch') {
+            this.broadcastToGuests({
+              type: 'action_batch',
+              from: 'host',
+              items: obj.items,
+            }, null, !!skipIfCongested);
           } else {
-            this.broadcastToGuests(obj);
+            this.broadcastToGuests(obj, null, !!skipIfCongested);
           }
         } else {
           const out = Object.assign({ clientId: this.clientId }, obj);
-          this.mqtt.publish(this.topicToHost(this.roomCode), out);
+          this.mqtt.publish(this.topicToHost(this.roomCode), out, !!skipIfCongested);
         }
       }
     }
@@ -1037,7 +1101,52 @@ window.Game = window.Game || {};
 
     sendAction(action, payload) {
       if (!this.isOnline()) return;
+      // Batch high-frequency combat actions (tracers & zombie hits) to prevent MQTT/WS flooding!
+      if (action === 'tracer' || action === 'damage_zombie') {
+        if (action === 'damage_zombie' && payload && payload.id) {
+          // Coalesce multiple hits on the same zombie (e.g. shotgun pellets!) into one message
+          for (let i = this.actionQueue.length - 1; i >= 0; i--) {
+            const q = this.actionQueue[i];
+            if (q.a === 'damage_zombie' && q.p && q.p.id === payload.id) {
+              q.p.amount += payload.amount;
+              q.p.kx = +((q.p.kx || 0) + (payload.kx || 0)).toFixed(2);
+              q.p.kz = +((q.p.kz || 0) + (payload.kz || 0)).toFixed(2);
+              return;
+            }
+          }
+        }
+        // Round tracer coordinates to 1 decimal place to shrink payload
+        const compactPayload =
+          action === 'tracer' && payload
+            ? {
+                fx: +payload.fx.toFixed(1),
+                fz: +payload.fz.toFixed(1),
+                tx: +payload.tx.toFixed(1),
+                tz: +payload.tz.toFixed(1),
+                weaponId: payload.weaponId,
+              }
+            : payload;
+        this.actionQueue.push({ a: action, p: compactPayload });
+        return;
+      }
       this.send({ type: 'action', action, payload });
+    }
+
+    flushActionQueue() {
+      if (this.actionQueue.length === 0) return;
+      if (!this.isOnline()) {
+        this.actionQueue.length = 0;
+        return;
+      }
+      if (this.actionQueue.length === 1) {
+        const only = this.actionQueue[0];
+        this.actionQueue.length = 0;
+        this.send({ type: 'action', action: only.a, payload: only.p }, only.a === 'tracer');
+        return;
+      }
+      const items = this.actionQueue.slice(0, 24);
+      this.actionQueue.length = 0;
+      this.send({ type: 'action_batch', items });
     }
 
     handleMessage(msg, onConnected, onError) {
@@ -1119,17 +1228,27 @@ window.Game = window.Game || {};
 
       if (msg.type === 'world_snapshot') {
         if (!this.isHost()) {
-          this.game.applyWorldSnapshot(msg.data);
+          // Queue latest snapshot so stale queued snapshots in the same frame are skipped!
+          this.game.queueWorldSnapshot(msg.data);
         }
         return;
       }
 
       if (msg.type === 'action') {
         this.game.handleRemoteAction(msg.from, msg.action, msg.payload);
+        return;
+      }
+
+      if (msg.type === 'action_batch' && Array.isArray(msg.items)) {
+        for (let i = 0; i < msg.items.length; i++) {
+          const it = msg.items[i];
+          if (it) this.game.handleRemoteAction(msg.from, it.a, it.p);
+        }
       }
     }
 
     upsertPeer(id, name, state) {
+      const now = performance.now();
       let peer = this.peers.get(id);
       if (!peer) {
         const mesh = G.Voxels.createPlayerMesh(true); // Blue co-op ally uniform
@@ -1150,6 +1269,9 @@ window.Game = window.Game || {};
           targetX: state ? state.x : 0,
           targetZ: state ? state.z : 6,
           targetYaw: state ? state.yaw : 0,
+          vx: 0,
+          vz: 0,
+          lastUpdateTime: now,
           hp: state && state.hp !== undefined ? state.hp : 100,
           maxHp: state && state.maxHp !== undefined ? state.maxHp : 100,
           infected: !!(state && state.infected),
@@ -1158,12 +1280,26 @@ window.Game = window.Game || {};
           respawnLeft: state ? state.respawnLeft || 0 : 0,
           heldId: null,
           walkPhase: 0,
+          _lastInfectedVisual: false,
+          _lastLabelText: name || '味方',
+          _lastLabelInfected: false,
           mesh,
           labelEl,
         };
         this.peers.set(id, peer);
       }
       if (state) {
+        const dtSec = Math.max(0.02, Math.min(0.4, (now - peer.lastUpdateTime) / 1000));
+        if (peer.lastUpdateTime > 0 && Math.hypot(state.x - peer.targetX, state.z - peer.targetZ) < 6) {
+          const rawVx = (state.x - peer.targetX) / dtSec;
+          const rawVz = (state.z - peer.targetZ) / dtSec;
+          peer.vx = peer.vx * 0.35 + rawVx * 0.65;
+          peer.vz = peer.vz * 0.35 + rawVz * 0.65;
+        } else {
+          peer.vx = 0;
+          peer.vz = 0;
+        }
+        peer.lastUpdateTime = now;
         peer.targetX = state.x;
         peer.targetZ = state.z;
         peer.targetYaw = state.yaw;
@@ -1174,7 +1310,13 @@ window.Game = window.Game || {};
         peer.respawning = !!state.respawning;
         peer.respawnLeft = state.respawnLeft || 0;
         peer.mesh.visible = !peer.respawning;
-        G.Voxels.setPlayerInfectedVisual(peer.mesh, peer.infected);
+
+        // Only traverse 3D mesh materials when infection state actually changes!
+        if (peer._lastInfectedVisual !== peer.infected) {
+          peer._lastInfectedVisual = peer.infected;
+          G.Voxels.setPlayerInfectedVisual(peer.mesh, peer.infected);
+        }
+
         peer.mesh.userData.vestMesh.visible = !!state.hasVest;
         peer.mesh.userData.helmetGroup.visible = !!state.hasHelmet;
         peer.mesh.userData.cap.visible = !state.hasHelmet;
@@ -1188,13 +1330,18 @@ window.Game = window.Game || {};
           );
         }
         if (peer.labelEl) {
-          peer.labelEl.classList.toggle('infected', peer.infected);
-          if (peer.respawning) {
-            peer.labelEl.textContent = `${peer.name}（復活待ち ${peer.respawnLeft}s）`;
-          } else if (peer.infected) {
-            peer.labelEl.textContent = `☣ 感染中 ${peer.name} (${peer.infectedTimer}s)`;
-          } else {
-            peer.labelEl.textContent = peer.name;
+          if (peer._lastLabelInfected !== peer.infected) {
+            peer._lastLabelInfected = peer.infected;
+            peer.labelEl.classList.toggle('infected', peer.infected);
+          }
+          const nextText = peer.respawning
+            ? `${peer.name}（復活待ち ${peer.respawnLeft}s）`
+            : peer.infected
+              ? `☣ 感染中 ${peer.name} (${peer.infectedTimer}s)`
+              : peer.name;
+          if (peer._lastLabelText !== nextText) {
+            peer._lastLabelText = nextText;
+            peer.labelEl.textContent = nextText;
           }
         }
       }
@@ -1220,43 +1367,57 @@ window.Game = window.Game || {};
       const online = this.isOnline();
       if (!online && this.peers.size === 0) return;
 
-      // 1) Send own player state (~12Hz for WSS, ~20Hz for BC/WS)
+      // 0) Flush batched high-frequency combat actions every 32ms
       if (online) {
-        this.stateSendTimer -= dt;
-        if (this.stateSendTimer <= 0) {
-          this.stateSendTimer = this.mode === 'wss' ? 0.085 : 0.05;
-          const p = this.game.player;
-          const sel = this.game.inv.getSelectedItem();
-          this.send({
-            type: 'player_state',
-            state: {
-              x: +p.x.toFixed(2),
-              z: +p.z.toFixed(2),
-              yaw: +p.yaw.toFixed(2),
-              hp: Math.ceil(p.hp),
-              maxHp: Math.ceil(p.maxHp || 100),
-              infected: !!p.infected,
-              infectedTimer: Math.ceil(p.infectedTimer || 0),
-              respawning: (p.deadRespawnTimer || 0) > 0,
-              respawnLeft: Math.ceil(p.deadRespawnTimer || 0),
-              heldId: sel ? sel.id : null,
-              atts: sel && sel.attachments ? sel.attachments : null,
-              hasHelmet: !!this.game.inv.equip.head,
-              hasHelmetLight: this.game.inv.hasHelmetLight(),
-              hasVest: !!this.game.inv.equip.body,
-            },
-          });
+        this.actionFlushTimer -= dt;
+        if (this.actionFlushTimer <= 0) {
+          this.actionFlushTimer = 0.032;
+          this.flushActionQueue();
         }
 
-        // 2) Host sends authoritative world snapshot (~10Hz) & sweeps timed-out guests
+        // 1) Send own player state (~18Hz for WSS, ~30Hz for BC/WS), skipping unchanged idle frames
+        this.stateSendTimer -= dt;
+        this._idleStateTimer -= dt;
+        if (this.stateSendTimer <= 0) {
+          this.stateSendTimer = this.mode === 'wss' ? 0.055 : 0.033;
+          const p = this.game.player;
+          const sel = this.game.inv.getSelectedItem();
+          const st = {
+            x: +p.x.toFixed(2),
+            z: +p.z.toFixed(2),
+            yaw: +p.yaw.toFixed(2),
+            hp: Math.ceil(p.hp),
+            maxHp: Math.ceil(p.maxHp || 100),
+            infected: !!p.infected,
+            infectedTimer: Math.ceil(p.infectedTimer || 0),
+            respawning: (p.deadRespawnTimer || 0) > 0,
+            respawnLeft: Math.ceil(p.deadRespawnTimer || 0),
+            heldId: sel ? sel.id : null,
+            atts: sel && sel.attachments ? sel.attachments : null,
+            hasHelmet: !!this.game.inv.equip.head,
+            hasHelmetLight: this.game.inv.hasHelmetLight(),
+            hasVest: !!this.game.inv.equip.body,
+          };
+          const stateKey = `${st.x}|${st.z}|${st.yaw}|${st.hp}|${st.infected ? 1 : 0}|${st.respawning ? 1 : 0}|${st.heldId || ''}|${st.hasHelmet ? 1 : 0}|${st.hasHelmetLight ? 1 : 0}|${st.hasVest ? 1 : 0}`;
+          if (stateKey !== this._lastSentStateKey || this._idleStateTimer <= 0) {
+            this._lastSentStateKey = stateKey;
+            this._idleStateTimer = 1.0; // Heartbeat every 1s even when standing still
+            this.send({ type: 'player_state', state: st }, true);
+          }
+        }
+
+        // 2) Host sends compact authoritative world snapshot (~18Hz WSS, ~30Hz BC/WS) & sweeps timed-out guests
         if (this.isHost()) {
           this.snapshotSendTimer -= dt;
           if (this.snapshotSendTimer <= 0) {
-            this.snapshotSendTimer = this.mode === 'wss' ? 0.11 : 0.085;
-            this.send({
-              type: 'world_snapshot',
-              data: this.game.buildWorldSnapshot(),
-            });
+            this.snapshotSendTimer = this.mode === 'wss' ? 0.055 : 0.033;
+            this.send(
+              {
+                type: 'world_snapshot',
+                data: this.game.buildWorldSnapshot(),
+              },
+              true
+            );
           }
 
           this.guestSweepTimer -= dt;
@@ -1278,11 +1439,14 @@ window.Game = window.Game || {};
         }
       }
 
-      // 3) Interpolate peer meshes and project 3D overhead nameplates
+      // 3) Smooth dead-reckoning + exponential interpolation + shortest-angle yaw lerp for peers
       const cam = this.game.world.camera;
       const w = window.innerWidth;
       const h = window.innerHeight;
-      const tmpV = new THREE.Vector3();
+      const tmpV = this._tmpV;
+      const now = performance.now();
+      const lerpAlpha = 1 - Math.exp(-18 * dt);
+      const yawAlpha = 1 - Math.exp(-20 * dt);
 
       for (const peer of this.peers.values()) {
         if (peer.respawning) {
@@ -1291,23 +1455,41 @@ window.Game = window.Game || {};
           continue;
         }
         peer.mesh.visible = true;
-        const dx = peer.targetX - peer.x;
-        const dz = peer.targetZ - peer.z;
-        const moved = Math.hypot(dx, dz);
-        peer.x += dx * Math.min(1, dt * 14);
-        peer.z += dz * Math.min(1, dt * 14);
-        peer.yaw = peer.targetYaw;
+
+        // Predict forward slightly using observed velocity (capped at 120ms to avoid overshoot)
+        const sinceSec = Math.min(0.12, Math.max(0, (now - (peer.lastUpdateTime || now)) / 1000));
+        const predX = peer.targetX + (peer.vx || 0) * sinceSec;
+        const predZ = peer.targetZ + (peer.vz || 0) * sinceSec;
+
+        const prevX = peer.x;
+        const prevZ = peer.z;
+        const snapDist = Math.hypot(predX - peer.x, predZ - peer.z);
+        if (snapDist > 6.5) {
+          peer.x = predX;
+          peer.z = predZ;
+        } else {
+          peer.x += (predX - peer.x) * lerpAlpha;
+          peer.z += (predZ - peer.z) * lerpAlpha;
+        }
+
+        // Shortest-angle yaw interpolation
+        let dyaw = peer.targetYaw - peer.yaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        peer.yaw += dyaw * yawAlpha;
+
         peer.mesh.position.set(peer.x, 0, peer.z);
         peer.mesh.rotation.y = peer.yaw;
 
-        if (moved > 0.04) {
-          peer.walkPhase += dt * 12;
+        const frameSpeed = Math.hypot(peer.x - prevX, peer.z - prevZ) / Math.max(0.001, dt);
+        if (frameSpeed > 0.35) {
+          peer.walkPhase += dt * Math.min(16, frameSpeed * 2.1);
           const sw = Math.sin(peer.walkPhase) * 0.45;
           peer.mesh.userData.legL.rotation.x = sw;
           peer.mesh.userData.legR.rotation.x = -sw;
         } else {
-          peer.mesh.userData.legL.rotation.x = 0;
-          peer.mesh.userData.legR.rotation.x = 0;
+          peer.mesh.userData.legL.rotation.x *= 0.8;
+          peer.mesh.userData.legR.rotation.x *= 0.8;
         }
 
         // Project overhead nameplate

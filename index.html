@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VOXEL BARRACK DEFENSE - 拠点防衛サバイバル</title>
-  <link rel="stylesheet" href="css/style.css?v=273" />
+  <link rel="stylesheet" href="css/style.css?v=274" />
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
@@ -24,7 +24,7 @@
     <div class="title-left-column">
       <div class="title-eyebrow">
         <span>VOXEL BARRACK DEFENSE</span>
-        <span class="title-version-badge">Ver. 2.7.2</span>
+        <span class="title-version-badge">Ver. 2.7.3</span>
       </div>
       <h1 class="title-heading">バラック・<br />ディフェンス</h1>
       <p class="title-sub">家を守り抜き、素材を集めて要塞化せよ。</p>
@@ -89,7 +89,7 @@
         <div><span>Tab / Esc</span> 荷物 / メニュー</div>
       </div>
     </div>
-    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.7.2</div>
+    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.7.3</div>
   </div>
 
   <!-- ================= IN-GAME HUD ================= -->
@@ -255,7 +255,7 @@
               <div class="guide-block">
                 <div class="guide-title">インベントリ仕様</div>
                 <ul>
-                  <li><strong>武器はスロット 1〜6（ホットバー）専用</strong>です。インベントリ (6×5) には入らず、1〜6が埋まっていると新しい武器は拾えません（チェスト保管は可）。</li>
+                  <li><strong>武器・防具・ツール</strong>は1マス1個収納でき、同じ装備を重ねたり拾うことで<strong>融合強化（Lvアップ）</strong>できます。</li>
                   <li><strong>素材・弾薬・回復薬・塀・罠・アタッチメント</strong>は同じアイテムを重ねて（スタック）収納できます。</li>
                   <li>床に落ちたアイテムは <strong>1分間（60秒）</strong> 拾われないと自動で消滅します。</li>
                 </ul>
@@ -301,7 +301,7 @@
 
           <div class="pane-title-row" style="margin-top: 10px;">
             <h3>インベントリ (6×5)</h3>
-            <span class="pane-hint">素材・弾薬は重複可 / 武器は1〜6専用</span>
+            <span class="pane-hint">素材は重複可 / 同じ武器は融合強化可</span>
           </div>
           <div id="bag-grid" class="item-grid grid-6"></div>
         </div>
@@ -352,14 +352,14 @@
   <!-- Scripts (works both on http://localhost and file://) -->
   <script src="lib/three.min.js"></script>
   <script src="lib/peerjs.min.js"></script>
-  <script src="js/data.js?v=273"></script>
-  <script src="js/sound.js?v=273"></script>
-  <script src="js/inventory.js?v=273"></script>
-  <script src="js/voxels.js?v=273"></script>
-  <script src="js/postfx.js?v=273"></script>
-  <script src="js/world.js?v=273"></script>
-  <script src="js/net.js?v=273"></script>
-  <script src="js/game.js?v=273"></script>
-  <script src="js/ui.js?v=273"></script>
+  <script src="js/data.js?v=274"></script>
+  <script src="js/sound.js?v=274"></script>
+  <script src="js/inventory.js?v=274"></script>
+  <script src="js/voxels.js?v=274"></script>
+  <script src="js/postfx.js?v=274"></script>
+  <script src="js/world.js?v=274"></script>
+  <script src="js/net.js?v=274"></script>
+  <script src="js/game.js?v=274"></script>
+  <script src="js/ui.js?v=274"></script>
 </body>
 </html>

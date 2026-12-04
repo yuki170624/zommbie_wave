@@ -850,66 +850,225 @@ window.Game = window.Game || {};
     }
   }
 
-  // --- Zombie Voxel Meshes (with HDR glowing eyes for eerie Bloom + Hit Flash support!) ---
-  function createZombieMesh(typeDef) {
+  // Deterministic gait selector from zombie type + ID (syncs identically across Host & Guest with zero bandwidth!)
+  function hashZombieId(idStr) {
+    const s = String(idStr || 'z1');
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function pickZombieGait(typeId, idStr) {
+    if (typeId === 'dog') return 'hound_gallop';
+    if (typeId === 'crawler') return 'crawler';
+    if (typeId === 'fast') return 'frantic_sprint';
+    if (typeId === 'berserker') return 'berserk_stalk';
+    if (typeId === 'brute') return 'power_stomper';
+    if (typeId === 'boss') return 'titan_march';
+    // Diverse walking motions for standard zombies!
+    const h = hashZombieId(idStr) % 100;
+    if (h < 38) return 'limp_reach'; // Arms outstretched + dragging one leg!
+    if (h < 68) return 'shamble_reach'; // Classic arms-forward swaying shambler
+    if (h < 86) return 'one_arm_drag'; // One arm reaching, one arm dangling limp + dragging foot
+    return 'hunch_stalk'; // Low hunched stalker with creeping arms
+  }
+
+  // --- Articulated Zombie Voxel Meshes (Outstretched Limpers, Ground Crawlers, Muscular Hulks & Dogs!) ---
+  function createZombieMesh(typeDef, idStr) {
     const root = new THREE.Group();
     const s = typeDef.scale || 1.0;
+    const gait = pickZombieGait(typeDef.id, idStr);
 
     if (typeDef.isDog) {
-      const body = makeBox(0.5, 0.44, 1.05, typeDef.skinColor, 0, 0.56, 0, true, { preset: 'skin' });
-      const head = makeBox(0.42, 0.38, 0.46, 0x2f3236, 0, 0.72, 0.62, true, { preset: 'skin' });
-      const snout = makeBox(0.28, 0.22, 0.26, 0x4b4f54, 0, 0.64, 0.92, true, { preset: 'skin' });
+      const bodyRig = new THREE.Group();
+      bodyRig.position.set(0, 0.56, 0);
+      const body = makeBox(0.5, 0.44, 1.05, typeDef.skinColor, 0, 0, 0, true, { preset: 'skin' });
+      const headGroup = new THREE.Group();
+      headGroup.position.set(0, 0.16, 0.58);
+      headGroup.add(makeBox(0.42, 0.38, 0.46, 0x2f3236, 0, 0, 0.04, true, { preset: 'skin' }));
+      headGroup.add(makeBox(0.28, 0.22, 0.26, 0x4b4f54, 0, -0.08, 0.34, true, { preset: 'skin' }));
       const eyeColor = typeDef.eyeColor || 0x9bff3b;
-      const eyeL = makeBox(0.1, 0.1, 0.06, eyeColor, -0.12, 0.78, 0.86, false, {
+      headGroup.add(makeBox(0.1, 0.1, 0.06, eyeColor, -0.12, 0.06, 0.28, false, {
         preset: 'glow',
         emissive: eyeColor,
         emissiveIntensity: 3.2,
-      });
-      const eyeR = makeBox(0.1, 0.1, 0.06, eyeColor, 0.12, 0.78, 0.86, false, {
+      }));
+      headGroup.add(makeBox(0.1, 0.1, 0.06, eyeColor, 0.12, 0.06, 0.28, false, {
         preset: 'glow',
         emissive: eyeColor,
         emissiveIntensity: 3.2,
-      });
-      const legFL = makeBox(0.16, 0.44, 0.16, 0x26292c, -0.17, 0.22, 0.34, true, { preset: 'skin' });
-      const legFR = makeBox(0.16, 0.44, 0.16, 0x26292c, 0.17, 0.22, 0.34, true, { preset: 'skin' });
-      const legBL = makeBox(0.16, 0.44, 0.16, 0x26292c, -0.17, 0.22, -0.34, true, { preset: 'skin' });
-      const legBR = makeBox(0.16, 0.44, 0.16, 0x26292c, 0.17, 0.22, -0.34, true, { preset: 'skin' });
-      root.add(body, head, snout, eyeL, eyeR, legFL, legFR, legBL, legBR);
-      root.userData = { legL: legFL, legR: legFR, legBL, legBR, isDog: true };
-    } else {
-      const legL = makeBox(0.28, 0.62, 0.28, typeDef.pantsColor, -0.17, 0.31, 0, true, { preset: 'fabric' });
-      const legR = makeBox(0.28, 0.62, 0.28, typeDef.pantsColor, 0.17, 0.31, 0, true, { preset: 'fabric' });
-      const torso = makeBox(0.7, 0.76, 0.4, typeDef.shirtColor, 0, 0.99, 0, true, { preset: 'fabric' });
-      const head = makeBox(0.52, 0.52, 0.52, typeDef.skinColor, 0, 1.64, 0.04, true, { preset: 'skin' });
-      const eyeCol = typeDef.isBoss ? 0xff4538 : 0xe0483a;
-      const eyeInt = typeDef.isBoss ? 3.5 : 2.2;
-      const eyeL = makeBox(0.1, 0.08, 0.05, eyeCol, -0.12, 1.68, 0.31, false, {
-        preset: 'glow',
-        emissive: eyeCol,
-        emissiveIntensity: eyeInt,
-      });
-      const eyeR = makeBox(0.1, 0.08, 0.05, eyeCol, 0.12, 1.68, 0.31, false, {
-        preset: 'glow',
-        emissive: eyeCol,
-        emissiveIntensity: eyeInt,
-      });
+      }));
+      bodyRig.add(body, headGroup);
 
-      const armL = makeBox(0.24, 0.24, 0.66, typeDef.skinColor, -0.47, 1.16, 0.32, true, { preset: 'skin' });
-      const armR = makeBox(0.24, 0.24, 0.66, typeDef.skinColor, 0.47, 1.16, 0.32, true, { preset: 'skin' });
+      const makeDogLeg = (lx, lz) => {
+        const piv = new THREE.Group();
+        piv.position.set(lx, 0.42, lz);
+        piv.add(makeBox(0.16, 0.44, 0.16, 0x26292c, 0, -0.22, 0, true, { preset: 'skin' }));
+        return piv;
+      };
+      const legFL = makeDogLeg(-0.17, 0.34);
+      const legFR = makeDogLeg(0.17, 0.34);
+      const legBL = makeDogLeg(-0.17, -0.34);
+      const legBR = makeDogLeg(0.17, -0.34);
+      root.add(bodyRig, legFL, legFR, legBL, legBR);
+      root.userData = { bodyRig, headGroup, legL: legFL, legR: legFR, legBL, legBR, isDog: true, gait };
+    } else if (typeDef.isCrawler) {
+      // --- Prone Ground-Crawling Zombie! ---
+      const bodyRig = new THREE.Group();
+      bodyRig.position.set(0, 0.23, 0);
+
+      // Horizontal torso flat near the ground
+      const torso = makeBox(0.66, 0.34, 0.82, typeDef.shirtColor, 0, 0, -0.04, true, { preset: 'fabric' });
+      // Torn bloody lower back detail
+      const wound = makeBox(0.46, 0.12, 0.26, 0x7d1919, 0, 0.14, -0.4, false, { preset: 'matte' });
+      bodyRig.add(torso, wound);
+
+      // Raised head craning forward to glare at the player!
+      const headGroup = new THREE.Group();
+      headGroup.position.set(0, 0.16, 0.46);
+      headGroup.add(makeBox(0.5, 0.48, 0.5, typeDef.skinColor, 0, 0.08, 0.1, true, { preset: 'skin' }));
+      const eyeCol = 0xff4234;
+      headGroup.add(makeBox(0.1, 0.08, 0.05, eyeCol, -0.12, 0.1, 0.36, false, {
+        preset: 'glow',
+        emissive: eyeCol,
+        emissiveIntensity: 2.8,
+      }));
+      headGroup.add(makeBox(0.1, 0.08, 0.05, eyeCol, 0.12, 0.1, 0.36, false, {
+        preset: 'glow',
+        emissive: eyeCol,
+        emissiveIntensity: 2.8,
+      }));
+      bodyRig.add(headGroup);
+
+      // Crawling arms reaching forward along the ground (shoulder pivots)
+      const armL = new THREE.Group();
+      armL.position.set(-0.42, 0.02, 0.28);
+      armL.add(makeBox(0.22, 0.22, 0.68, typeDef.skinColor, 0, -0.04, 0.3, true, { preset: 'skin' }));
+      armL.add(makeBox(0.24, 0.12, 0.16, 0x4f5e46, 0, -0.09, 0.62, false, { preset: 'skin' }));
+
+      const armR = new THREE.Group();
+      armR.position.set(0.42, 0.02, 0.28);
+      armR.add(makeBox(0.22, 0.22, 0.68, typeDef.skinColor, 0, -0.04, 0.3, true, { preset: 'skin' }));
+      armR.add(makeBox(0.24, 0.12, 0.16, 0x4f5e46, 0, -0.09, 0.62, false, { preset: 'skin' }));
+      bodyRig.add(armL, armR);
+
+      // Trailing / maimed legs dragging behind on the dirt
+      const legL = new THREE.Group();
+      legL.position.set(-0.18, -0.04, -0.44);
+      legL.add(makeBox(0.25, 0.22, 0.56, typeDef.pantsColor, 0, 0, -0.26, true, { preset: 'fabric' }));
+
+      const legR = new THREE.Group();
+      legR.position.set(0.18, -0.04, -0.44);
+      // Asymmetric shorter torn leg + bloody stump accent
+      legR.add(makeBox(0.25, 0.22, 0.36, typeDef.pantsColor, 0, 0, -0.16, true, { preset: 'fabric' }));
+      legR.add(makeBox(0.2, 0.18, 0.12, 0x851b1b, 0, 0, -0.36, false, { preset: 'matte' }));
+      bodyRig.add(legL, legR);
+
+      root.add(bodyRig);
+      root.userData = { bodyRig, headGroup, armL, armR, legL, legR, isCrawler: true, gait };
+    } else {
+      // --- Upright Articulated Zombies (Limpers, Shamblers, Runners, Muscular Berserkers, Brutes & Boss!) ---
+      const isMuscular = !!typeDef.isMuscular || !!typeDef.isBoss;
+      const isBerserker = typeDef.id === 'berserker';
+
+      const bodyRig = new THREE.Group();
+      bodyRig.position.set(0, 0.62, 0);
+
+      // Hip-pivoted legs (pivot at hip y = 0.62)
+      const legW = isMuscular ? 0.32 : 0.28;
+      const legSpread = isMuscular ? 0.21 : 0.17;
+      const legL = new THREE.Group();
+      legL.position.set(-legSpread, 0.62, 0);
+      legL.add(makeBox(legW, 0.62, legW, typeDef.pantsColor, 0, -0.31, 0, true, { preset: 'fabric' }));
+
+      const legR = new THREE.Group();
+      legR.position.set(legSpread, 0.62, 0);
+      legR.add(makeBox(legW, 0.62, legW, typeDef.pantsColor, 0, -0.31, 0, true, { preset: 'fabric' }));
+
+      // Torso group pivoted at waist (0, 0.62, 0) so zombie can lean, hunch, sway & swagger!
+      const torsoGroup = new THREE.Group();
+      if (isMuscular) {
+        // V-tapered broad chest + narrower waist for intimidating strong silhouette!
+        torsoGroup.add(makeBox(0.68, 0.34, 0.4, typeDef.shirtColor, 0, 0.17, 0, true, { preset: 'fabric' }));
+        torsoGroup.add(makeBox(0.88, 0.48, 0.48, typeDef.skinColor, 0, 0.56, 0.02, true, { preset: 'skin' }));
+        // Torn chest strap / armor harness
+        const harnessCol = isBerserker ? 0x6e1e1a : 0x45505c;
+        torsoGroup.add(makeBox(0.9, 0.16, 0.5, harnessCol, 0, 0.46, 0.02, true, { preset: 'paintedMetal' }));
+      } else {
+        torsoGroup.add(makeBox(0.7, 0.76, 0.4, typeDef.shirtColor, 0, 0.38, 0, true, { preset: 'fabric' }));
+      }
+
+      // Neck-pivoted Head
+      const headGroup = new THREE.Group();
+      headGroup.position.set(0, isMuscular ? 0.82 : 0.76, 0.04);
+      headGroup.add(makeBox(0.52, 0.52, 0.52, typeDef.skinColor, 0, 0.26, 0, true, { preset: 'skin' }));
+      const eyeCol = typeDef.eyeColor || (typeDef.isBoss ? 0xff4538 : 0xe0483a);
+      const eyeInt = typeDef.isBoss ? 3.5 : isMuscular ? 3.0 : 2.2;
+      headGroup.add(makeBox(0.11, 0.08, 0.05, eyeCol, -0.12, 0.3, 0.27, false, {
+        preset: 'glow',
+        emissive: eyeCol,
+        emissiveIntensity: eyeInt,
+      }));
+      headGroup.add(makeBox(0.11, 0.08, 0.05, eyeCol, 0.12, 0.3, 0.27, false, {
+        preset: 'glow',
+        emissive: eyeCol,
+        emissiveIntensity: eyeInt,
+      }));
+      if (isBerserker) {
+        // Menacing dark iron jawplate / brow ridge on Berserker
+        headGroup.add(makeBox(0.56, 0.14, 0.56, 0x2c3138, 0, 0.08, 0.02, true, { preset: 'darkMetal' }));
+      }
+      torsoGroup.add(headGroup);
+
+      // Shoulder-pivoted Arms (hang downward along -Y in rest pose; rotation.x = -1.5 raises them straight forward!)
+      const shoulderX = isMuscular ? 0.56 : 0.47;
+      const shoulderY = isMuscular ? 0.72 : 0.66;
+      const armThick = isMuscular ? 0.3 : 0.24;
+      const armLen = isMuscular ? 0.74 : 0.66;
+
+      const armL = new THREE.Group();
+      armL.position.set(-shoulderX, shoulderY, 0.02);
+      armL.add(makeBox(armThick, armLen, armThick, typeDef.skinColor, 0, -armLen * 0.45, 0, true, { preset: 'skin' }));
+      if (isMuscular) {
+        // Heavy forearm bracer / oversized fist!
+        armL.add(makeBox(armThick + 0.06, 0.24, armThick + 0.06, 0x383f47, 0, -armLen * 0.82, 0, true, { preset: 'darkMetal' }));
+      }
+
+      const armR = new THREE.Group();
+      armR.position.set(shoulderX, shoulderY, 0.02);
+      armR.add(makeBox(armThick, armLen, armThick, typeDef.skinColor, 0, -armLen * 0.45, 0, true, { preset: 'skin' }));
+      if (isMuscular) {
+        armR.add(makeBox(armThick + 0.06, 0.24, armThick + 0.06, 0x383f47, 0, -armLen * 0.82, 0, true, { preset: 'darkMetal' }));
+      }
 
       if (typeDef.isBoss) {
         // Metallic bolted armor pauldrons on Boss!
-        root.add(makeBox(0.4, 0.36, 0.5, 0x5c6670, -0.54, 1.32, 0, true, { preset: 'paintedMetal' }));
-        root.add(makeBox(0.4, 0.36, 0.5, 0x5c6670, 0.54, 1.32, 0, true, { preset: 'paintedMetal' }));
-        root.add(makeBox(0.14, 0.14, 0.14, 0xd0dce8, -0.68, 1.46, 0.14, false, { preset: 'metal' }));
-        root.add(makeBox(0.14, 0.14, 0.14, 0xd0dce8, 0.68, 1.46, 0.14, false, { preset: 'metal' }));
+        torsoGroup.add(makeBox(0.42, 0.36, 0.52, 0x5c6670, -0.6, 0.74, 0, true, { preset: 'paintedMetal' }));
+        torsoGroup.add(makeBox(0.42, 0.36, 0.52, 0x5c6670, 0.6, 0.74, 0, true, { preset: 'paintedMetal' }));
+        torsoGroup.add(makeBox(0.14, 0.22, 0.14, 0xd0dce8, -0.72, 0.94, 0.1, false, { preset: 'metal' }));
+        torsoGroup.add(makeBox(0.14, 0.22, 0.14, 0xd0dce8, 0.72, 0.94, 0.1, false, { preset: 'metal' }));
+      } else if (typeDef.id === 'brute') {
+        // Heavy tactical riot shoulder pads on Brute
+        torsoGroup.add(makeBox(0.34, 0.26, 0.46, 0x4b5866, -0.54, 0.74, 0, true, { preset: 'paintedMetal' }));
+        torsoGroup.add(makeBox(0.34, 0.26, 0.46, 0x4b5866, 0.54, 0.74, 0, true, { preset: 'paintedMetal' }));
+      } else if (isBerserker) {
+        // Jagged iron spikes protruding from Berserker's shoulders!
+        torsoGroup.add(makeBox(0.32, 0.22, 0.42, 0x592320, -0.52, 0.74, 0, true, { preset: 'paintedMetal' }));
+        torsoGroup.add(makeBox(0.32, 0.22, 0.42, 0x592320, 0.52, 0.74, 0, true, { preset: 'paintedMetal' }));
+        torsoGroup.add(makeBox(0.1, 0.28, 0.1, 0xc8d2dc, -0.58, 0.92, 0, false, { preset: 'metal' }));
+        torsoGroup.add(makeBox(0.1, 0.28, 0.1, 0xc8d2dc, 0.58, 0.92, 0, false, { preset: 'metal' }));
       }
-      root.add(legL, legR, torso, head, eyeL, eyeR, armL, armR);
-      root.userData = { legL, legR, armL, armR };
+
+      torsoGroup.add(armL, armR);
+      bodyRig.add(torsoGroup);
+      root.add(bodyRig, legL, legR);
+      root.userData = { bodyRig, torsoGroup, headGroup, legL, legR, armL, armR, gait, isMuscular };
     }
 
     root.scale.set(s, s, s);
-    // Cache body parts & original materials for instant per-zombie white/red hit flash!
     const flashParts = [];
     root.traverse((ch) => {
       if (ch.isMesh && ch.material) {
@@ -920,7 +1079,249 @@ window.Game = window.Game || {};
     root.userData.flashParts = flashParts;
     root.userData._flashing = false;
     root.userData.baseScale = s;
+    // Initialize pose cleanly at phase 0
+    animateZombieMesh(root, gait, 0, 0, 0, 0);
     return root;
+  }
+
+  // --- Rich Procedural Zombie Gait & Attack Animator (7 Distinct Motions!) ---
+  function animateZombieMesh(mesh, gait, phase, moveAmt, attackTimer, flinchTimer) {
+    if (!mesh || !mesh.userData) return;
+    const ud = mesh.userData;
+    const g = gait || ud.gait || 'shamble_reach';
+    const mv = Math.max(0, Math.min(1.3, moveAmt));
+    const atk = attackTimer > 0 ? Math.sin((attackTimer / 0.34) * Math.PI) : 0;
+
+    // 1) Zombie Dog Quadruped Gallop
+    if (ud.isDog) {
+      const s1 = Math.sin(phase * 1.35) * 0.72 * mv;
+      const s2 = Math.sin(phase * 1.35 + 2.4) * 0.72 * mv;
+      ud.legL.rotation.x = -s1;
+      ud.legR.rotation.x = -s1 * 0.85;
+      ud.legBL.rotation.x = -s2;
+      ud.legBR.rotation.x = -s2 * 0.85;
+      if (ud.bodyRig) {
+        ud.bodyRig.position.y = 0.56 + Math.abs(Math.cos(phase * 1.35)) * 0.08 * mv;
+        ud.bodyRig.rotation.x = Math.sin(phase * 1.35) * 0.14 * mv - atk * 0.25;
+      }
+      if (ud.headGroup) {
+        ud.headGroup.rotation.x = -0.1 + atk * 0.45;
+      }
+      return;
+    }
+
+    // 2) Prone Ground Crawler (hand-over-hand pulling along the dirt + dragging maimed legs!)
+    if (ud.isCrawler) {
+      const cyc = phase * 1.1;
+      const reachL = Math.sin(cyc);
+      const reachR = Math.sin(cyc + Math.PI);
+      if (ud.bodyRig) {
+        ud.bodyRig.position.y = 0.22 + Math.abs(Math.sin(cyc)) * 0.04 * mv + atk * 0.12;
+        ud.bodyRig.rotation.z = Math.sin(cyc) * 0.14 * mv;
+        ud.bodyRig.rotation.y = Math.cos(cyc) * 0.12 * mv;
+        ud.bodyRig.rotation.x = -atk * 0.22;
+      }
+      if (ud.headGroup) {
+        // Crane neck upward to stare ahead while swaying side-to-side
+        ud.headGroup.rotation.x = -0.26 + Math.sin(cyc * 2) * 0.06 * mv + atk * 0.35;
+        ud.headGroup.rotation.y = -Math.cos(cyc) * 0.18 * mv;
+      }
+      if (ud.armL && ud.armR) {
+        ud.armL.position.z = 0.26 + reachL * 0.22 * mv + atk * 0.18;
+        ud.armL.rotation.x = -0.12 + Math.max(0, reachL) * -0.28 * mv - atk * 0.35;
+        ud.armL.rotation.y = 0.12 - reachL * 0.18 * mv;
+
+        ud.armR.position.z = 0.26 + reachR * 0.22 * mv + atk * 0.18;
+        ud.armR.rotation.x = -0.12 + Math.max(0, reachR) * -0.28 * mv - atk * 0.35;
+        ud.armR.rotation.y = -0.12 + reachR * 0.18 * mv;
+      }
+      if (ud.legL && ud.legR) {
+        ud.legL.rotation.y = Math.sin(cyc) * 0.18 * mv;
+        ud.legR.rotation.y = -Math.sin(cyc) * 0.14 * mv;
+      }
+      return;
+    }
+
+    // 3) Upright Articulated Zombies
+    const torso = ud.torsoGroup;
+    const head = ud.headGroup;
+    const armL = ud.armL;
+    const armR = ud.armR;
+    const legL = ud.legL;
+    const legR = ud.legR;
+    const bodyRig = ud.bodyRig;
+    if (!torso || !armL || !armR || !legL || !legR) return;
+
+    let hipY = 0.62;
+    let torsoPitch = 0.15;
+    let torsoRoll = 0;
+    let torsoYaw = 0;
+    let headPitch = 0;
+    let headRoll = 0;
+    let headYaw = 0;
+    let armLPitch = -1.45;
+    let armRPitch = -1.45;
+    let armLRoll = 0;
+    let armRRoll = 0;
+    let legLPitch = 0;
+    let legRPitch = 0;
+
+    if (g === 'limp_reach') {
+      // ★ Outstretched hands reaching forward + Asymmetric foot-dragging limp!
+      const s = Math.sin(phase);
+      const stepL = Math.max(0, s); // Left leg steps forward actively
+      const dragR = Math.max(0, -s); // Right leg stays behind and drags stiffly!
+      legLPitch = (-stepL * 0.72 + dragR * 0.22) * mv;
+      legRPitch = (0.38 + stepL * 0.24 - dragR * 0.18) * mv + (1 - mv) * 0.18;
+
+      // Body dips sharply toward the dragging right leg on every hitch!
+      hipY = 0.60 - stepL * 0.07 * mv;
+      torsoPitch = 0.26 + stepL * 0.12 * mv;
+      torsoRoll = -0.16 - stepL * 0.16 * mv; // Tilts toward injured right side
+      torsoYaw = s * 0.14 * mv;
+
+      // Head lolls creepily to one side while staring forward
+      headPitch = -0.16 + Math.sin(phase * 2) * 0.06 * mv;
+      headRoll = 0.28 + s * 0.1 * mv;
+
+      // Both arms stretched straight ahead (-1.52 rad), clawing & bobbing asymmetrically!
+      armLPitch = -1.55 + Math.sin(phase + 0.4) * 0.18 * mv;
+      armRPitch = -1.42 + Math.cos(phase) * 0.22 * mv;
+      armLRoll = -0.08 - Math.max(0, s) * 0.08;
+      armRRoll = 0.08 + Math.max(0, -s) * 0.1;
+    } else if (g === 'one_arm_drag') {
+      // One hand reaching forward, other arm broken/dangling limp + dragging left foot!
+      const s = Math.sin(phase);
+      const stepR = Math.max(0, s);
+      const dragL = Math.max(0, -s);
+      legRPitch = (-stepR * 0.68 + dragL * 0.2) * mv;
+      legLPitch = (0.4 + stepR * 0.22 - dragL * 0.15) * mv + (1 - mv) * 0.16;
+
+      hipY = 0.60 - stepR * 0.06 * mv;
+      torsoPitch = 0.24 + stepR * 0.1 * mv;
+      torsoRoll = 0.18 + stepR * 0.14 * mv;
+      torsoYaw = -s * 0.15 * mv;
+
+      headPitch = -0.12;
+      headRoll = -0.32 - s * 0.08 * mv;
+
+      // Right arm reaches out to grab; Left arm dangles loosely swinging like a pendulum!
+      armRPitch = -1.56 + Math.sin(phase) * 0.2 * mv;
+      armRRoll = 0.06;
+      armLPitch = -0.12 + Math.sin(phase - 0.6) * 0.35 * mv;
+      armLRoll = -0.12;
+    } else if (g === 'shamble_reach') {
+      // Classic zombie shambler: both arms outstretched, drunken side-to-side sway
+      const s = Math.sin(phase * 0.92);
+      const c = Math.cos(phase * 0.92);
+      legLPitch = -s * 0.52 * mv;
+      legRPitch = s * 0.52 * mv;
+      hipY = 0.61 - Math.abs(s) * 0.045 * mv;
+      torsoPitch = 0.22 + Math.abs(c) * 0.06 * mv;
+      torsoRoll = s * 0.18 * mv;
+      torsoYaw = -s * 0.12 * mv;
+      headPitch = -0.14;
+      headRoll = -s * 0.22 * mv;
+      armLPitch = -1.5 + c * 0.16 * mv;
+      armRPitch = -1.46 - c * 0.16 * mv;
+      armLRoll = -0.07;
+      armRRoll = 0.07;
+    } else if (g === 'hunch_stalk') {
+      // Deeply hunched creepy stalker with wide-clawing low arms
+      const s = Math.sin(phase * 1.05);
+      legLPitch = -s * 0.58 * mv;
+      legRPitch = s * 0.58 * mv;
+      hipY = 0.57 - Math.abs(Math.cos(phase * 1.05)) * 0.04 * mv;
+      torsoPitch = 0.44;
+      torsoYaw = s * 0.16 * mv;
+      headPitch = -0.34;
+      headYaw = -s * 0.14 * mv;
+      armLPitch = -1.25 + s * 0.28 * mv;
+      armRPitch = -1.25 - s * 0.28 * mv;
+      armLRoll = -0.22;
+      armRRoll = 0.22;
+    } else if (g === 'frantic_sprint') {
+      // Fast Runner: aggressive forward lean, rapid flailing clawing arms & high-knee sprint!
+      const s = Math.sin(phase * 1.35);
+      const c = Math.cos(phase * 1.35);
+      legLPitch = -s * 0.88 * mv;
+      legRPitch = s * 0.88 * mv;
+      hipY = 0.62 + Math.abs(s) * 0.06 * mv;
+      torsoPitch = 0.42 + Math.abs(c) * 0.08 * mv;
+      torsoYaw = s * 0.22 * mv;
+      torsoRoll = s * 0.1 * mv;
+      headPitch = -0.28 + c * 0.1 * mv;
+      armLPitch = -1.35 + s * 0.58 * mv;
+      armRPitch = -1.35 - s * 0.58 * mv;
+      armLRoll = -0.16;
+      armRRoll = 0.16;
+    } else if (g === 'berserk_stalk') {
+      // ★ Intimidating Strong Berserker: chest puffed, wide flared muscular arms, aggressive power stride!
+      const s = Math.sin(phase * 0.95);
+      const stomp = Math.abs(Math.cos(phase * 0.95));
+      legLPitch = -s * 0.68 * mv;
+      legRPitch = s * 0.68 * mv;
+      hipY = 0.62 - stomp * 0.075 * mv;
+      torsoPitch = 0.1 + stomp * 0.08 * mv;
+      torsoRoll = s * 0.16 * mv;
+      torsoYaw = -s * 0.24 * mv; // Powerful shoulder-driving twist!
+      headPitch = 0.06;
+      headYaw = s * 0.14 * mv;
+      // Wide-flared intimidating brawler arms pumping forcefully
+      armLPitch = -0.78 + s * 0.52 * mv;
+      armRPitch = -0.78 - s * 0.52 * mv;
+      armLRoll = -0.34 - stomp * 0.06;
+      armRRoll = 0.34 + stomp * 0.06;
+    } else if (g === 'power_stomper' || g === 'titan_march') {
+      // ★ Heavy Brute & Giant Boss: Upright imposing swagger, heavy ground-shaking stomp, wide gorilla/titan arms!
+      const isTitan = g === 'titan_march';
+      const freq = isTitan ? 0.76 : 0.85;
+      const s = Math.sin(phase * freq);
+      const stomp = Math.pow(Math.abs(Math.sin(phase * freq)), 1.6);
+      legLPitch = -s * 0.56 * mv;
+      legRPitch = s * 0.56 * mv;
+      hipY = 0.62 - (1 - stomp) * (isTitan ? 0.09 : 0.07) * mv;
+      torsoPitch = -0.06 + (1 - stomp) * 0.1 * mv; // Proudly puffed-out chest!
+      torsoRoll = s * (isTitan ? 0.2 : 0.15) * mv; // Heavy side-to-side shoulder swagger
+      torsoYaw = -s * 0.2 * mv;
+      headPitch = 0.1;
+      headYaw = s * 0.12 * mv;
+      // Wide muscular arms held out to the sides like an unstoppable juggernaut!
+      armLPitch = -0.62 + s * 0.44 * mv;
+      armRPitch = -0.62 - s * 0.44 * mv;
+      armLRoll = isTitan ? -0.44 : -0.38;
+      armRRoll = isTitan ? 0.44 : 0.38;
+    }
+
+    // Overhead smash / claw lunge during attack!
+    if (atk > 0) {
+      torsoPitch += atk * 0.28;
+      armLPitch -= atk * 0.85;
+      armRPitch -= atk * 0.85;
+    }
+
+    bodyRig.position.y = hipY;
+    legL.position.y = hipY;
+    legR.position.y = hipY;
+
+    torso.rotation.set(torsoPitch, torsoYaw, torsoRoll);
+    if (head) head.rotation.set(headPitch, headYaw, headRoll);
+    armL.rotation.set(armLPitch, 0, armLRoll);
+    armR.rotation.set(armRPitch, 0, armRRoll);
+    legL.rotation.x = legLPitch;
+    legR.rotation.x = legRPitch;
+
+    // Hit-flinch recoil overlay
+    const baseS = ud.baseScale || 1;
+    if (flinchTimer > 0) {
+      const ft = Math.min(1, flinchTimer / 0.16);
+      mesh.rotation.x = -Math.sin(ft * Math.PI) * 0.3;
+      const squash = 1 + Math.sin(ft * Math.PI) * 0.09;
+      mesh.scale.set(baseS * squash, baseS * (2 - squash), baseS * squash);
+    } else if (mesh.rotation.x !== 0) {
+      mesh.rotation.x = 0;
+      mesh.scale.set(baseS, baseS, baseS);
+    }
   }
 
   // --- Harvestable Voxel Pine Tree ---
@@ -1714,6 +2115,8 @@ window.Game = window.Game || {};
     createFpsViewModel,
     updateFpsHeldMesh,
     createZombieMesh,
+    pickZombieGait,
+    animateZombieMesh,
     createTreeMesh,
     createRockMesh,
     createPropMesh,

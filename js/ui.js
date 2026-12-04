@@ -7,7 +7,7 @@ window.Game = window.Game || {};
   'use strict';
 
   const CAT_LABELS = {
-    weapon: '武器（スロット1〜6専用・インベントリ格納不可）',
+    weapon: '武器（スタック不可・同じ武器は融合強化可）',
     tool: '採取ツール（スタック不可）',
     armor: '防具（スタック不可）',
     material: '素材（スタック可能）',
@@ -31,6 +31,16 @@ window.Game = window.Game || {};
       this.craftFilter = 'all';
       this.dragSource = null; // { cont, idx }
       this.lootLabelMap = new Map(); // dropId -> { el, count }
+      this.altKeyHeld = false;
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight') this.altKeyHeld = true;
+      });
+      window.addEventListener('keyup', (e) => {
+        if (e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight') this.altKeyHeld = false;
+      });
+      window.addEventListener('blur', () => {
+        this.altKeyHeld = false;
+      });
 
       // Cache elements
       this.el = {
@@ -670,8 +680,12 @@ window.Game = window.Game || {};
       this.el.dayBadge.classList.toggle('night', this.game.isNight);
 
       if (this.game.wavePhase === 'prep') {
-        const sec = Math.ceil(this.game.prepTimer);
-        this.el.waveText.textContent = `ウェーブ ${this.game.wave} まで ${sec}秒（[G]で即開始）`;
+        const sec = Math.max(0, Math.ceil(this.game.prepTimer));
+        const timeStr =
+          sec >= 60
+            ? `${Math.floor(sec / 60)}分${String(sec % 60).padStart(2, '0')}秒`
+            : `${sec}秒`;
+        this.el.waveText.textContent = `ウェーブ ${this.game.wave} まで ${timeStr}（[G]で即開始）`;
       } else {
         const rem = this.game.spawnQueue.length + this.game.zombies.length;
         this.el.waveText.textContent = `ウェーブ ${this.game.wave} ・ 残り ${rem}体`;
@@ -875,13 +889,6 @@ window.Game = window.Game || {};
           } else {
             promptHtml = `${def.name}：装着できる銃がないため拾えません`;
           }
-        } else if (
-          def &&
-          def.category === 'weapon' &&
-          this.game.inv.hasEmptyHotbarSlot &&
-          !this.game.inv.hasEmptyHotbarSlot()
-        ) {
-          promptHtml = `スロット(1〜6)満杯：${def.name} は拾えません（<kbd class="prompt-key">X</kbd> で手持ちを捨てる）`;
         } else {
           promptHtml = `<kbd class="prompt-key">F</kbd> 拾う：${def.name}${def.stackable ? ' x' + nearDrop.count : ''}`;
         }
@@ -1236,7 +1243,7 @@ window.Game = window.Game || {};
 
       // Bind interactions cleanly
       slotEl.ondragstart = (e) => {
-        if (!item) {
+        if (!item || e.altKey || this.altKeyHeld) {
           e.preventDefault();
           return;
         }
@@ -1274,10 +1281,6 @@ window.Game = window.Game || {};
         const parsedToIdx = toC === 'equip' ? toI : parseInt(toI, 10);
 
         const moveRes = this.game.inv.moveSlot(fromC, parsedFromIdx, toC, parsedToIdx);
-        if (moveRes === 'no_weapon_in_bag') {
-          this.pushNotice('武器はインベントリ(6×5)に入れられません（スロット1〜6 またはチェストのみ）', 'warn');
-          return;
-        }
         if (moveRes) {
           if (moveRes === 'fused') {
             const fusedItem = this.game.inv.getSlot(toC, parsedToIdx);
@@ -1299,7 +1302,7 @@ window.Game = window.Game || {};
       slotEl.onclick = (e) => {
         if (!item) return;
         const realIdx = cont === 'equip' ? idx : parseInt(idx, 10);
-        if (e.altKey) {
+        if (e.altKey || this.altKeyHeld) {
           e.preventDefault();
           this.hideTooltip();
           const chestOpen = this.activeTab === 'chest' && this.game.player.insideHouse;
@@ -1397,8 +1400,8 @@ window.Game = window.Game || {};
             this.game.syncChestToPeers();
             this.game.syncPlayerVisuals();
             this.renderAll();
-          } else if (def && def.category === 'weapon') {
-            this.pushNotice('スロット 1〜6 が埋まっているため武器を取り出せません', 'warn');
+          } else {
+            this.pushNotice('インベントリに空きがありません', 'warn');
           }
         } else if (cont === 'bag' || cont === 'hotbar') {
           // Bag/Hotbar -> Chest
@@ -1420,10 +1423,6 @@ window.Game = window.Game || {};
           this.renderAll();
         }
       } else if (cont === 'hotbar') {
-        if (def && def.category === 'weapon') {
-          this.pushNotice('武器はインベントリに入れられません（チェストへ預けるか [Alt+クリック] で捨てられます）', 'warn');
-          return;
-        }
         // Quick move hotbar -> bag
         if (this.game.inv.addToContainer('bag', item)) {
           this.game.inv.setSlot('hotbar', idx, null);

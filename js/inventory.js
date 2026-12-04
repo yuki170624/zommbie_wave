@@ -222,16 +222,13 @@ window.Game = window.Game || {};
       if (!def) return 0;
 
       // Non-stackable items (weapons, tools, armor): 1 per slot, never stack!
-      // Weapons ONLY go into hotbar (1-6) and NEVER enter the 6x5 bag inventory!
       if (!def.stackable) {
         let added = 0;
         const total = existingInstance ? 1 : (count || 1);
         const preferred =
-          def.category === 'weapon'
-            ? [this.hotbar]
-            : def.category === 'tool'
-              ? [this.hotbar, this.bag]
-              : [this.bag, this.hotbar];
+          def.category === 'weapon' || def.category === 'tool'
+            ? [this.hotbar, this.bag]
+            : [this.bag, this.hotbar];
 
         for (let n = 0; n < total; n++) {
           let placed = false;
@@ -292,7 +289,6 @@ window.Game = window.Game || {};
       if (!arr) return false;
       const def = G.ITEMS[itemInst.id];
       if (!def) return false;
-      if (containerName === 'bag' && def.category === 'weapon') return false;
 
       if (!def.stackable) {
         const emptyIdx = arr.findIndex((s) => s === null);
@@ -349,17 +345,6 @@ window.Game = window.Game || {};
         dstDef.weaponType === 'gun'
       ) {
         return this.attachToWeapon(fromCont, fromIdx, toCont, toIdx);
-      }
-
-      // Weapons are strictly forbidden from entering the 6x5 bag inventory (neither by move nor swap)!
-      if (toCont === 'bag' && srcDef.category === 'weapon') {
-        return 'no_weapon_in_bag';
-      }
-      if (fromCont === 'bag' && dst && dstDef && dstDef.category === 'weapon') {
-        // Exception: if same weapon (legacy save), allow fusing into hotbar/chest below
-        if (src.id !== dst.id) {
-          return 'no_weapon_in_bag';
-        }
       }
 
       // Empty destination -> move
@@ -431,9 +416,7 @@ window.Game = window.Game || {};
       check(this.equip.head);
       check(this.equip.body);
       for (const it of this.hotbar) check(it);
-      if (def.category !== 'weapon') {
-        for (const it of this.bag) check(it);
-      }
+      for (const it of this.bag) check(it);
       return best;
     }
 
@@ -561,7 +544,7 @@ window.Game = window.Game || {};
       return fusedCount;
     }
 
-    // Check whether a dropped/crafted attachment can be auto-equipped onto any gun in hotbar (1-6)
+    // Check whether a dropped/crafted attachment can be auto-equipped onto any owned gun (hotbar 1-6 first, then bag)
     checkAttachmentAutoEquip(attItemId) {
       const attDef = G.ITEMS[attItemId];
       if (!attDef || attDef.category !== 'attachment' || !attDef.attSlot) {
@@ -569,28 +552,28 @@ window.Game = window.Game || {};
       }
       const slotKey = attDef.attSlot;
 
-      // Priority: currently selected hotbar slot first, then hotbar 1..6 in order
-      const order = [];
+      // Priority: currently selected hotbar slot -> hotbar 1..6 -> bag
+      const targets = [];
       if (this.selectedHotbar >= 0 && this.selectedHotbar < this.hotbarSize) {
-        order.push(this.selectedHotbar);
+        targets.push({ cont: 'hotbar', idx: this.selectedHotbar, it: this.hotbar[this.selectedHotbar] });
       }
       for (let i = 0; i < this.hotbarSize; i++) {
-        if (i !== this.selectedHotbar) order.push(i);
+        if (i !== this.selectedHotbar) targets.push({ cont: 'hotbar', idx: i, it: this.hotbar[i] });
+      }
+      for (let i = 0; i < this.bagSize; i++) {
+        targets.push({ cont: 'bag', idx: i, it: this.bag[i] });
       }
 
       let gunCount = 0;
-      for (const idx of order) {
-        const it = this.hotbar[idx];
+      for (const t of targets) {
+        const it = t.it;
         if (!it) continue;
         const gDef = G.ITEMS[it.id];
         if (!gDef || gDef.weaponType !== 'gun') continue;
         gunCount++;
         const curAtt = it.attachments ? it.attachments[slotKey] : null;
-        if (!curAtt) {
-          return { status: 'can_equip', gun: it, slotIdx: idx, gunName: gDef.name };
-        }
-        if (curAtt !== attItemId) {
-          return { status: 'can_equip', gun: it, slotIdx: idx, gunName: gDef.name };
+        if (!curAtt || curAtt !== attItemId) {
+          return { status: 'can_equip', gun: it, slotIdx: t.idx, gunName: gDef.name };
         }
       }
 

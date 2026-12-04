@@ -15,6 +15,8 @@ window.Game = window.Game || {};
       this.ui = null; // linked from ui.js
       this.nextZombieId = 1;
       this.saveKey = 'vbd26_save_v1';
+      this._pendingSnapshot = null;
+      this.guestKilledAt = new Map();
 
       this.state = 'title'; // 'title' | 'playing' | 'paused' | 'gameover'
       this.modalOpen = null; // null | 'inventory' | 'chest' | 'workbench'
@@ -396,6 +398,8 @@ window.Game = window.Game || {};
       this.wallLevel = 0;
 
       // Reset waves
+      this._pendingSnapshot = null;
+      this.guestKilledAt.clear();
       this.wave = 1;
       this.isNight = false;
       this.wavePhase = 'prep';
@@ -699,9 +703,6 @@ window.Game = window.Game || {};
         }
       }
       this.inv.selectedHotbar = Math.max(0, Math.min(this.inv.hotbarSize - 1, data.inv.selectedHotbar || 0));
-      if (this.inv.relocateBagWeapons) {
-        this.inv.relocateBagWeapons();
-      }
 
       // Restore structures & perimeter wall level
       this.wallLevel = data.wallLevel || 0;
@@ -1188,14 +1189,10 @@ window.Game = window.Game || {};
         return false;
       }
 
-      // Verify inventory space before consuming (weapons require an open 1-6 hotbar slot!)
+      // Verify inventory space before consuming
       const added = this.inv.addItem(rec.result, rec.count);
       if (added <= 0) {
-        if (def && def.category === 'weapon') {
-          this.ui.pushNotice('武器スロット（1〜6）が埋まっています！枠を空けてから作成してください', 'warn');
-        } else {
-          this.ui.pushNotice('インベントリに空きがありません', 'warn');
-        }
+        this.ui.pushNotice('インベントリに空きがありません', 'warn');
         return false;
       }
       this.inv.consumeMaterials(rec.cost, includeChest);
@@ -1793,6 +1790,7 @@ window.Game = window.Game || {};
         const dz = Math.cos(angle);
 
         let endX = this.player.x + dx * stats.range;
+        let endY = 1.05;
         let endZ = this.player.z + dz * stats.range;
 
         // Raycast walls, house exterior walls & trucks from player center (never passes through walls!)
@@ -1858,6 +1856,7 @@ window.Game = window.Game || {};
           pierceLeft--;
           if (pierceLeft <= 0) {
             endX = this.player.x + dx * h.dist;
+            endY = h.kind === 'zombie' && h.z.def && h.z.def.isCrawler ? 0.34 : 1.05;
             endZ = this.player.z + dz * h.dist;
             break;
           }
@@ -1898,7 +1897,7 @@ window.Game = window.Game || {};
           1.05,
           trStartZ,
           endX,
-          1.05,
+          endY,
           endZ,
           tracerCol,
           isRailgun ? 0.22 : 0.065,
@@ -2105,16 +2104,21 @@ window.Game = window.Game || {};
       const totalCount = Math.max(6, Math.round(baseCount * coopCountMult));
       this.spawnQueue = [];
 
-      const bruteChance = waveNum >= 4 ? Math.min(0.22, 0.08 + (waveNum - 4) * 0.025) : 0;
-      const dogChance = waveNum >= 3 ? Math.min(0.24, 0.12 + (waveNum - 3) * 0.025) : 0;
-      const fastChance = waveNum >= 2 ? Math.min(0.34, 0.18 + (waveNum - 2) * 0.03) : 0;
+      const bruteChance = waveNum >= 4 ? Math.min(0.18, 0.07 + (waveNum - 4) * 0.022) : 0;
+      const berserkChance = waveNum >= 2 ? Math.min(0.18, 0.09 + (waveNum - 2) * 0.018) : 0;
+      const dogChance = waveNum >= 3 ? Math.min(0.20, 0.10 + (waveNum - 3) * 0.02) : 0;
+      const fastChance = waveNum >= 2 ? Math.min(0.28, 0.15 + (waveNum - 2) * 0.025) : 0;
+      const crawlerChance = Math.min(0.22, 0.18 + (waveNum - 1) * 0.008);
 
       for (let i = 0; i < totalCount; i++) {
         const r = Math.random();
         let type = 'normal';
-        if (r < bruteChance) type = 'brute';
-        else if (r < bruteChance + dogChance) type = 'dog';
-        else if (r < bruteChance + dogChance + fastChance) type = 'fast';
+        let acc = bruteChance;
+        if (r < acc) type = 'brute';
+        else if (r < (acc += berserkChance)) type = 'berserker';
+        else if (r < (acc += dogChance)) type = 'dog';
+        else if (r < (acc += fastChance)) type = 'fast';
+        else if (r < (acc += crawlerChance)) type = 'crawler';
         this.spawnQueue.push(type);
       }
 
@@ -2156,19 +2160,23 @@ window.Game = window.Game || {};
       const x = Math.cos(angle) * dist;
       const z = Math.sin(angle) * dist;
 
-      const mesh = G.Voxels.createZombieMesh(def);
+      const zid = 'z' + this.nextZombieId++;
+      const mesh = G.Voxels.createZombieMesh(def, zid);
       mesh.position.set(x, 0, z);
       this.world.scene.add(mesh);
 
       const maxHp = Math.round(def.hp * waveScaleHp);
       this.zombies.push({
-        id: 'z' + this.nextZombieId++,
+        id: zid,
         typeId,
+        gait: mesh.userData.gait,
         def,
         name: def.name,
         isBoss: !!def.isBoss,
         x,
         z,
+        vx: 0,
+        vz: 0,
         yaw: 0,
         hp: maxHp,
         maxHp,
@@ -2177,11 +2185,13 @@ window.Game = window.Game || {};
         houseDamage: Math.round(def.houseDamage * waveScaleHouseDmg),
         attackRate: def.attackRate,
         attackCooldown: 0,
+        attackAnim: 0,
         radius: 0.48 * (def.scale || 1),
         walkPhase: Math.random() * 10,
         rootTimer: 0,
         slowTimer: 0,
         hitFlash: 0,
+        flinchTimer: 0,
         dead: false,
         mesh,
       });
@@ -2189,8 +2199,9 @@ window.Game = window.Game || {};
 
     damageZombie(z, amount, knockX, knockZ, fromRemote, hitKind) {
       if (z.dead) return;
-      if (!fromRemote && this.net.isOnline() && !this.net.isHost()) {
-        // Guest notifies host to apply authoritative damage
+      const isGuest = !fromRemote && this.net.isOnline() && !this.net.isHost();
+      if (isGuest) {
+        // Guest notifies host to apply authoritative damage (batched in net.js!)
         this.net.sendAction('damage_zombie', { id: z.id, amount, kx: knockX || 0, kz: knockZ || 0 });
       }
       z.hp -= amount;
@@ -2205,6 +2216,10 @@ window.Game = window.Game || {};
       const kb = z.isBoss ? 0.12 : 0.38;
       z.x += (knockX || 0) * kb;
       z.z += (knockZ || 0) * kb;
+      if (z.targetX !== undefined) {
+        z.targetX += (knockX || 0) * kb;
+        z.targetZ += (knockZ || 0) * kb;
+      }
 
       // Rich Impact VFX: Bright hit spark + Directional voxel blood spray + Ground blood splat!
       const sparkCol =
@@ -2213,8 +2228,9 @@ window.Game = window.Game || {};
           : hitKind === 'blast' || hitKind === 'flame'
             ? 0xffa638
             : 0xffe88c;
-      this.world.spawnDirectionalSpray(z.x, 1.15, z.z, -(knockX || 0), -(knockZ || 0), sparkCol, 4, 4.5, 0.1, true);
-      this.world.spawnDirectionalSpray(z.x, 1.1, z.z, knockX || 0, knockZ || 0, 0xc41e18, 7, 5.2, 0.14, false);
+      const hitY = z.def && z.def.isCrawler ? 0.36 : 1.1;
+      this.world.spawnDirectionalSpray(z.x, hitY + 0.05, z.z, -(knockX || 0), -(knockZ || 0), sparkCol, 4, 4.5, 0.1, true);
+      this.world.spawnDirectionalSpray(z.x, hitY, z.z, knockX || 0, knockZ || 0, 0xc41e18, 7, 5.2, 0.14, false);
       if (Math.random() < 0.55) {
         this.world.spawnGroundDecal(
           z.x + (Math.random() - 0.5) * 0.5,
@@ -2229,7 +2245,8 @@ window.Game = window.Game || {};
       if (!fromRemote && this.ui) {
         if (this.ui.flashHitMarker && hitKind !== 'turret') this.ui.flashHitMarker(killed);
         if (this.ui.spawnDamageNumber && z.mesh && z.mesh.visible) {
-          this.ui.spawnDamageNumber(z.x, 1.85 * (z.def.scale || 1), z.z, Math.round(amount), hitKind, killed);
+          const popY = z.def && z.def.isCrawler ? 0.95 : 1.85 * (z.def.scale || 1);
+          this.ui.spawnDamageNumber(z.x, popY, z.z, Math.round(amount), hitKind, killed);
         }
       }
 
@@ -2249,7 +2266,12 @@ window.Game = window.Game || {};
         this.world.spawnGroundDecal(z.x, z.z, 0x5c0a0a, z.isBoss ? 2.1 : 1.05, 0.68, 10.0);
         if (z.isBoss) this.world.addCameraShake(0.65);
         this.world.scene.remove(z.mesh);
-        this.spawnZombieDrops(z);
+        if (isGuest) {
+          // Prevent ghost-respawn from in-flight host snapshots and avoid duplicate drops!
+          this.guestKilledAt.set(z.id, performance.now());
+        } else {
+          this.spawnZombieDrops(z);
+        }
         this.ui.renderStatusHUD();
       }
     }
@@ -2531,7 +2553,7 @@ window.Game = window.Game || {};
           }
         }
 
-        // 2) Standard pickup (weapons strictly require an empty 1-6 hotbar slot!)
+        // 2) Standard pickup into hotbar or 6x5 bag inventory
         const added = this.inv.addItem(
           d.itemId,
           d.count,
@@ -2554,21 +2576,12 @@ window.Game = window.Game || {};
             i--;
             this.net.sendAction('drop_pickup', { id: d.id });
           }
-        } else if (def.category === 'weapon') {
-          if (!warnedWeaponFull) {
-            warnedWeaponFull = true;
-            this.ui.pushNotice(
-              'スロット 1〜6 が埋まっているため武器を拾えません！（枠を空けるか [X] で捨ててください）',
-              'warn'
-            );
-          }
-          // Continue loop so stackable materials/ammo nearby can still be picked up!
-          continue;
         } else {
           if (!warnedBagFull) {
             warnedBagFull = true;
-            this.ui.pushNotice('インベントリがいっぱいです！不要なアイテムを整理するかチェストへ', 'warn');
+            this.ui.pushNotice('インベントリがいっぱいです！同じ装備を重ねて融合するかチェストへ', 'warn');
           }
+          continue;
         }
       }
 
@@ -2850,15 +2863,15 @@ window.Game = window.Game || {};
               this.spawnTimer = Math.max(0.14, baseInterval / (1 + (pCnt - 1) * 0.48));
             }
           } else if (this.zombies.length === 0) {
-            // Wave cleared!
+            // Wave cleared! 3 minutes (180s) prep time between waves ([G] to start immediately)
             this.score += this.wave * 300;
             this.ui.pushNotice(
-              `ウェーブ ${this.wave} クリア！準備時間 40秒（[G]で即開始）`,
+              `ウェーブ ${this.wave} クリア！準備時間 3分（[G]で即開始）`,
               'good'
             );
             this.wave++;
             this.wavePhase = 'prep';
-            this.prepTimer = 40.0;
+            this.prepTimer = 180.0;
             // Replenish abundant trees, rocks & ore veins between waves
             this.world.spawnResourceNodes(62, 44);
             // Auto-save progress on every wave clear!
@@ -2873,7 +2886,12 @@ window.Game = window.Game || {};
         // 5) Update Zombies AI
         this.updateZombies(dt);
       } else {
-        // Guest smoothly interpolates zombies received from host snapshot
+        // Apply only the newest snapshot queued this frame, then dead-reckon & interpolate smoothly
+        if (this._pendingSnapshot) {
+          const snap = this._pendingSnapshot;
+          this._pendingSnapshot = null;
+          this.applyWorldSnapshot(snap);
+        }
         this.updateGuestZombies(dt);
       }
 
@@ -3124,111 +3142,263 @@ window.Game = window.Game || {};
       }
     }
 
-    // --- Online Co-op Host Snapshot & Guest Sync ---
+    // --- Online Co-op Host Snapshot & Guest Sync (Ultra-Compact Tuple Format + Dead-Reckoning!) ---
+    queueWorldSnapshot(data) {
+      this._pendingSnapshot = data;
+    }
+
     buildWorldSnapshot() {
+      const TYPE_TO_CODE = {
+        normal: 'n',
+        crawler: 'c',
+        fast: 'f',
+        dog: 'd',
+        berserker: 'k',
+        brute: 'b',
+        boss: 'B',
+      };
+      const zList = [];
+      for (let i = 0; i < this.zombies.length; i++) {
+        const z = this.zombies[i];
+        if (z.dead) continue;
+        // Compact tuple: [id, typeCode, x*10, z*10, vx*10, vz*10, yaw*100, hp, maxHp]
+        zList.push([
+          z.id,
+          TYPE_TO_CODE[z.typeId] || z.typeId,
+          Math.round(z.x * 10),
+          Math.round(z.z * 10),
+          Math.round((z.vx || 0) * 10),
+          Math.round((z.vz || 0) * 10),
+          Math.round((z.yaw || 0) * 100),
+          Math.ceil(z.hp),
+          z.maxHp,
+        ]);
+      }
       return {
-        wave: this.wave,
-        isNight: this.isNight,
-        wavePhase: this.wavePhase,
-        prepTimer: +this.prepTimer.toFixed(1),
-        remQueue: this.spawnQueue.length,
-        houseLv: this.house.levelIndex,
-        houseHp: Math.ceil(this.house.hp),
-        houseMaxHp: this.house.maxHp,
-        zombies: this.zombies
-          .filter((z) => !z.dead)
-          .map((z) => ({
-            id: z.id,
-            t: z.typeId,
-            x: +z.x.toFixed(2),
-            z: +z.z.toFixed(2),
-            y: +z.yaw.toFixed(2),
-            hp: Math.ceil(z.hp),
-            mhp: z.maxHp,
-          })),
+        v: 2,
+        w: this.wave,
+        n: this.isNight ? 1 : 0,
+        p: this.wavePhase === 'prep' ? 0 : 1,
+        pt: Math.round(this.prepTimer * 10),
+        rq: this.spawnQueue.length,
+        hl: this.house.levelIndex,
+        hh: Math.ceil(this.house.hp),
+        hm: this.house.maxHp,
+        z: zList,
       };
     }
 
     applyWorldSnapshot(data) {
       if (!data) return;
-      this.wave = data.wave;
-      this.isNight = !!data.isNight;
+      const CODE_TO_TYPE = {
+        n: 'normal',
+        c: 'crawler',
+        f: 'fast',
+        d: 'dog',
+        k: 'berserker',
+        b: 'brute',
+        B: 'boss',
+      };
+      const isV2 = data.v === 2;
+      this.wave = isV2 ? data.w : data.wave;
+      this.isNight = isV2 ? !!data.n : !!data.isNight;
       this.world.setNightMode(this.isNight);
-      this.wavePhase = data.wavePhase;
-      this.prepTimer = data.prepTimer || 0;
-      this.spawnQueue = new Array(data.remQueue || 0).fill('normal');
+      this.wavePhase = isV2 ? (data.p === 0 ? 'prep' : 'combat') : data.wavePhase;
+      this.prepTimer = isV2 ? (data.pt || 0) / 10 : (data.prepTimer || 0);
+      const remQueue = isV2 ? (data.rq || 0) : (data.remQueue || 0);
+      if (this.spawnQueue.length !== remQueue) {
+        this.spawnQueue = new Array(remQueue).fill('normal');
+      }
 
-      if (data.houseLv !== this.house.levelIndex) {
-        this.house.levelIndex = data.houseLv;
-        this.inv.expandChest(G.HOUSE_LEVELS[data.houseLv].chestSlots);
-        this.world.buildHouse(data.houseLv);
+      const houseLv = isV2 ? data.hl : data.houseLv;
+      const houseHp = isV2 ? data.hh : data.houseHp;
+      const houseMaxHp = isV2 ? data.hm : data.houseMaxHp;
+
+      if (houseLv !== this.house.levelIndex && G.HOUSE_LEVELS[houseLv]) {
+        this.house.levelIndex = houseLv;
+        this.inv.expandChest(G.HOUSE_LEVELS[houseLv].chestSlots);
+        this.world.buildHouse(houseLv);
         this.world.setHouseRoofHidden(this.player.insideHouse);
       }
-      this.house.hp = data.houseHp;
-      this.house.maxHp = data.houseMaxHp;
+      this.house.hp = houseHp;
+      this.house.maxHp = houseMaxHp;
       if (this.house.hp <= 0 && this.state === 'playing') {
         this.triggerGameOver('家の耐久値が 0 になり、拠点が陥落した...');
       }
 
+      // Clean expired guest kill suppression entries (> 1.8s)
+      const now = performance.now();
+      if (this.guestKilledAt.size > 0) {
+        for (const [kid, ts] of this.guestKilledAt.entries()) {
+          if (now - ts > 1800) this.guestKilledAt.delete(kid);
+        }
+      }
+
       // Sync zombies list from host
       const seen = new Set();
-      const mapById = new Map(this.zombies.map((z) => [z.id, z]));
-      for (const sz of data.zombies || []) {
-        seen.add(sz.id);
-        let z = mapById.get(sz.id);
+      const mapById = new Map();
+      for (let i = 0; i < this.zombies.length; i++) {
+        mapById.set(this.zombies[i].id, this.zombies[i]);
+      }
+
+      const rawList = isV2 ? (data.z || []) : (data.zombies || []);
+      for (let i = 0; i < rawList.length; i++) {
+        const entry = rawList[i];
+        let zid, zType, zx, zz, zvx, zvz, zyaw, zhp, zmhp;
+        if (Array.isArray(entry)) {
+          zid = entry[0];
+          zType = CODE_TO_TYPE[entry[1]] || entry[1];
+          zx = entry[2] * 0.1;
+          zz = entry[3] * 0.1;
+          zvx = entry[4] * 0.1;
+          zvz = entry[5] * 0.1;
+          zyaw = entry[6] * 0.01;
+          zhp = entry[7];
+          zmhp = entry[8];
+        } else {
+          zid = entry.id;
+          zType = entry.t;
+          zx = entry.x;
+          zz = entry.z;
+          zvx = 0;
+          zvz = 0;
+          zyaw = entry.y;
+          zhp = entry.hp;
+          zmhp = entry.mhp;
+        }
+
+        // Ignore zombies the guest already killed locally within the last 1.8s (prevents ghost respawn!)
+        if (this.guestKilledAt.has(zid)) continue;
+
+        seen.add(zid);
+        let z = mapById.get(zid);
         if (!z) {
-          const def = G.ZOMBIE_TYPES[sz.t] || G.ZOMBIE_TYPES.normal;
-          const mesh = G.Voxels.createZombieMesh(def);
-          mesh.position.set(sz.x, 0, sz.z);
+          const def = G.ZOMBIE_TYPES[zType] || G.ZOMBIE_TYPES.normal;
+          const mesh = G.Voxels.createZombieMesh(def, zid);
+          mesh.position.set(zx, 0, zz);
+          mesh.rotation.y = zyaw;
           this.world.scene.add(mesh);
           z = {
-            id: sz.id,
-            typeId: sz.t,
+            id: zid,
+            typeId: zType,
+            gait: mesh.userData.gait,
             def,
             name: def.name,
             isBoss: !!def.isBoss,
-            x: sz.x,
-            z: sz.z,
-            targetX: sz.x,
-            targetZ: sz.z,
-            yaw: sz.y,
-            hp: sz.hp,
-            maxHp: sz.mhp,
+            x: zx,
+            z: zz,
+            targetX: zx,
+            targetZ: zz,
+            vx: zvx,
+            vz: zvz,
+            yaw: zyaw,
+            targetYaw: zyaw,
+            lastSnapTime: now,
+            hp: zhp,
+            maxHp: zmhp,
             radius: 0.48 * (def.scale || 1),
-            walkPhase: 0,
+            walkPhase: (zid.charCodeAt(zid.length - 1) || 0) * 0.7,
+            attackAnim: 0,
+            attackCycleTimer: 0.5,
+            hitFlash: 0,
+            flinchTimer: 0,
             dead: false,
             mesh,
           };
           this.zombies.push(z);
-        } else {
-          z.targetX = sz.x;
-          z.targetZ = sz.z;
-          z.yaw = sz.y;
-          z.hp = sz.hp;
-          z.maxHp = sz.mhp;
+        } else if (!z.dead) {
+          z.targetX = zx;
+          z.targetZ = zz;
+          z.vx = zvx;
+          z.vz = zvz;
+          z.targetYaw = zyaw;
+          z.lastSnapTime = now;
+          z.hp = Math.min(z.hp, zhp);
+          if (Math.abs(z.hp - zhp) > z.maxHp * 0.25) z.hp = zhp;
+          z.maxHp = zmhp;
         }
       }
 
       for (let i = this.zombies.length - 1; i >= 0; i--) {
-        if (!seen.has(this.zombies[i].id)) {
-          this.world.scene.remove(this.zombies[i].mesh);
+        const z = this.zombies[i];
+        if (!seen.has(z.id) || z.dead) {
+          this.world.scene.remove(z.mesh);
           this.zombies.splice(i, 1);
+          if (!seen.has(z.id)) this.guestKilledAt.delete(z.id);
         }
       }
     }
 
     updateGuestZombies(dt) {
-      for (const z of this.zombies) {
-        if (z.targetX !== undefined) {
-          z.x += (z.targetX - z.x) * Math.min(1, dt * 12);
-          z.z += (z.targetZ - z.z) * Math.min(1, dt * 12);
+      const now = performance.now();
+      const posAlpha = 1 - Math.exp(-16 * dt);
+      const yawAlpha = 1 - Math.exp(-18 * dt);
+
+      for (let i = this.zombies.length - 1; i >= 0; i--) {
+        const z = this.zombies[i];
+        if (z.dead) {
+          this.world.scene.remove(z.mesh);
+          this.zombies.splice(i, 1);
+          continue;
         }
-        z.walkPhase += dt * 7;
+
+        const prevX = z.x;
+        const prevZ = z.z;
+
+        if (z.targetX !== undefined) {
+          // Dead-reckoning prediction using host velocity (capped at 130ms so zombies never overshoot walls)
+          const sinceSec = Math.min(0.13, Math.max(0, (now - (z.lastSnapTime || now)) / 1000));
+          const predX = z.targetX + (z.vx || 0) * sinceSec;
+          const predZ = z.targetZ + (z.vz || 0) * sinceSec;
+          const err = Math.hypot(predX - z.x, predZ - z.z);
+          if (err > 5.0) {
+            z.x = predX;
+            z.z = predZ;
+          } else {
+            z.x += (predX - z.x) * posAlpha;
+            z.z += (predZ - z.z) * posAlpha;
+          }
+        }
+
+        if (z.targetYaw !== undefined) {
+          let dy = z.targetYaw - z.yaw;
+          while (dy > Math.PI) dy -= Math.PI * 2;
+          while (dy < -Math.PI) dy += Math.PI * 2;
+          z.yaw += dy * yawAlpha;
+        }
+
+        const spd = Math.hypot(z.x - prevX, z.z - prevZ) / Math.max(0.001, dt);
+        const moveAmt = Math.min(1.2, spd / Math.max(1.2, z.def.speed || 2.2));
+        z.walkPhase += dt * (spd > 0.15 ? Math.min(14, spd * 2.9 + 1.2) : 1.4);
         z.mesh.position.set(z.x, 0, z.z);
         z.mesh.rotation.y = z.yaw;
-        const sw = Math.sin(z.walkPhase) * 0.45;
-        if (z.mesh.userData.legL) z.mesh.userData.legL.rotation.x = sw;
-        if (z.mesh.userData.legR) z.mesh.userData.legR.rotation.x = -sw;
+
+        if (z.hitFlash > 0) {
+          z.hitFlash = Math.max(0, z.hitFlash - dt);
+        }
+        G.Voxels.setZombieHitFlash(z.mesh, z.hitFlash > 0);
+        if (z.flinchTimer > 0) {
+          z.flinchTimer = Math.max(0, z.flinchTimer - dt);
+        }
+        if (z.attackAnim > 0) {
+          z.attackAnim = Math.max(0, z.attackAnim - dt);
+        } else if (spd < 0.25) {
+          // Trigger periodic attack swing when zombie is stopped right against house/wall/player
+          z.attackCycleTimer = (z.attackCycleTimer || 0.8) - dt;
+          if (z.attackCycleTimer <= 0) {
+            z.attackCycleTimer = z.def.attackRate || 1.1;
+            z.attackAnim = 0.34;
+          }
+        }
+
+        G.Voxels.animateZombieMesh(
+          z.mesh,
+          z.gait,
+          z.walkPhase,
+          spd > 0.15 ? Math.max(0.35, moveAmt) : 0.12,
+          z.attackAnim || 0,
+          z.flinchTimer || 0
+        );
       }
     }
 
@@ -3378,7 +3548,8 @@ window.Game = window.Game || {};
                 this.world.spawnTracer(muzzleX, 1.18, muzzleZ, fireObs.x, 1.05, fireObs.z, 0x7fd4ff, 0.055, 0.08);
                 this.world.spawnDirectionalSpray(fireObs.x, 1.05, fireObs.z, -nx, -nz, 0xffe484, 4, 3.6, 0.09, true);
               } else {
-                this.world.spawnTracer(muzzleX, 1.18, muzzleZ, nearest.x, 1.0, nearest.z, 0x7fd4ff, 0.055, 0.08);
+                const ty = nearest.def && nearest.def.isCrawler ? 0.34 : 1.0;
+                this.world.spawnTracer(muzzleX, 1.18, muzzleZ, nearest.x, ty, nearest.z, 0x7fd4ff, 0.055, 0.08);
                 this.damageZombie(nearest, def.damage, nx * 0.45, nz * 0.45, false, 'turret');
               }
 
@@ -3406,6 +3577,9 @@ window.Game = window.Game || {};
           this.zombies.splice(i, 1);
           continue;
         }
+
+        const prevZX = z.x;
+        const prevZZ = z.z;
 
         if (z.attackCooldown > 0) z.attackCooldown -= dt;
         if (z.rootTimer > 0) z.rootTimer -= dt;
@@ -3534,16 +3708,21 @@ window.Game = window.Game || {};
           Math.abs(z.x) <= b.hw + z.radius + 0.45 &&
           Math.abs(z.z) <= b.hd + z.radius + 0.45;
 
+        let activelyMoving = false;
+        if (z.attackAnim > 0) z.attackAnim = Math.max(0, z.attackAnim - dt);
+
         if (targetingSelf && distSelf <= z.radius + this.player.radius + 0.45) {
           // Attack Local Host Player (can infect!)
           if (z.attackCooldown <= 0) {
             z.attackCooldown = z.attackRate;
+            z.attackAnim = 0.34;
             this.damagePlayer(z.damage, { sourceType: z.typeId, canInfect: true });
           }
         } else if (targetPeerId && bestTargetDist <= z.radius + this.player.radius + 0.55) {
           // Attack Online Co-op Ally (can infect!)
           if (z.attackCooldown <= 0) {
             z.attackCooldown = z.attackRate;
+            z.attackAnim = 0.34;
             this.net.sendAction('peer_damage', {
               targetId: targetPeerId,
               damage: z.damage,
@@ -3555,6 +3734,7 @@ window.Game = window.Game || {};
           // Attack Wall / Turret
           if (z.attackCooldown <= 0) {
             z.attackCooldown = z.attackRate;
+            z.attackAnim = 0.34;
             blockingStruct.hp -= z.houseDamage;
             G.sound.playHit();
             this.world.spawnParticles(
@@ -3571,16 +3751,31 @@ window.Game = window.Game || {};
           // Attack the House -> Reduces House Durability!
           if (z.attackCooldown <= 0) {
             z.attackCooldown = z.attackRate;
+            z.attackAnim = 0.34;
             this.damageHouse(z.houseDamage, z.x, z.z);
           }
         } else if (z.rootTimer <= 0) {
-          // Move forward
-          const spd = z.speed * (z.slowTimer > 0 ? 0.45 : 1.0);
+          // Move forward with gait-authentic rhythmic cadence (limping hitch / crawling surge)!
+          const baseSpd = z.speed * (z.slowTimer > 0 ? 0.45 : 1.0);
+          z.walkPhase += dt * baseSpd * 2.95;
+          let cadenceMult = 1.0;
+          if (z.gait === 'limp_reach' || z.gait === 'one_arm_drag') {
+            // Surges forward on the good leg, hitches slower while dragging the injured leg!
+            cadenceMult = 0.66 + 0.58 * Math.max(0, Math.sin(z.walkPhase));
+          } else if (z.gait === 'crawler') {
+            // Pulls body forward in distinct hand-over-hand surges along the dirt
+            cadenceMult = 0.72 + 0.46 * Math.abs(Math.sin(z.walkPhase * 1.1));
+          }
+          const spd = baseSpd * cadenceMult;
           if (distTarget > 0.05) {
             z.x += (dx / distTarget) * spd * dt;
             z.z += (dz / distTarget) * spd * dt;
-            z.walkPhase += dt * spd * 3.1;
+            activelyMoving = true;
           }
+        }
+        if (!activelyMoving && z.rootTimer <= 0) {
+          // Subtle eerie idle sway even when blocked/attacking
+          z.walkPhase += dt * 1.5;
         }
 
         // Soft zombie-to-zombie separation
@@ -3604,26 +3799,26 @@ window.Game = window.Game || {};
 
         this.world.resolveEntityCollision(z, z.radius, false);
 
-        // Sync zombie mesh + Hit Flash & Flinch Recoil animation!
+        // Record actual velocity for guest-side dead-reckoning prediction
+        const invDt = 1 / Math.max(0.008, dt);
+        z.vx = (z.x - prevZX) * invDt;
+        z.vz = (z.z - prevZZ) * invDt;
+
+        // Sync zombie mesh + Full Articulated Gait, Attack Swing, Hit Flash & Flinch Recoil!
         z.mesh.position.set(z.x, 0, z.z);
         z.mesh.rotation.y = z.yaw;
         G.Voxels.setZombieHitFlash(z.mesh, z.hitFlash > 0);
-        const baseS = z.mesh.userData.baseScale || (z.def.scale || 1);
         if (z.flinchTimer > 0) {
           z.flinchTimer = Math.max(0, z.flinchTimer - dt);
-          const ft = z.flinchTimer / 0.16;
-          z.mesh.rotation.x = -Math.sin(ft * Math.PI) * 0.32;
-          const squash = 1 + Math.sin(ft * Math.PI) * 0.09;
-          z.mesh.scale.set(baseS * squash, baseS * (2 - squash), baseS * squash);
-        } else {
-          z.mesh.rotation.x = 0;
-          z.mesh.scale.set(baseS, baseS, baseS);
         }
-        const swing = z.rootTimer > 0 ? 0 : Math.sin(z.walkPhase) * 0.55;
-        if (z.mesh.userData.legL) z.mesh.userData.legL.rotation.x = swing;
-        if (z.mesh.userData.legR) z.mesh.userData.legR.rotation.x = -swing;
-        if (z.mesh.userData.legBL) z.mesh.userData.legBL.rotation.x = -swing;
-        if (z.mesh.userData.legBR) z.mesh.userData.legBR.rotation.x = swing;
+        G.Voxels.animateZombieMesh(
+          z.mesh,
+          z.gait,
+          z.walkPhase,
+          z.rootTimer > 0 ? 0 : activelyMoving ? 1.0 : 0.15,
+          z.attackAnim || 0,
+          z.flinchTimer || 0
+        );
       }
     }
 

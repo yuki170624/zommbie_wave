@@ -68,10 +68,15 @@ function broadcastRoomList(wss) {
   });
 }
 
-function broadcastRoom(room, obj, excludeId) {
+function broadcastRoom(room, obj, excludeId, skipIfCongested) {
+  const payload = JSON.stringify(obj);
   for (const [cid, client] of room.clients.entries()) {
     if (excludeId && cid === excludeId) continue;
-    send(client.ws, obj);
+    const ws = client.ws;
+    if (ws && ws.readyState === 1) {
+      if (skipIfCongested && ws.bufferedAmount > 16384) continue;
+      ws.send(payload);
+    }
   }
 }
 
@@ -117,9 +122,13 @@ const server = http.createServer((req, res) => {
   });
 });
 
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server, perMessageDeflate: false });
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  // Disable TCP Nagle algorithm so small real-time game packets send immediately!
+  if (req && req.socket && typeof req.socket.setNoDelay === 'function') {
+    req.socket.setNoDelay(true);
+  }
   const clientId = 'p' + nextClientId++;
   ws._clientId = clientId;
   ws._roomId = null;
@@ -205,7 +214,8 @@ wss.on('connection', (ws) => {
       broadcastRoom(
         room,
         { type: 'peer_state', id: clientId, name: entry ? entry.name : '兵士', state: msg.state },
-        clientId
+        clientId,
+        true
       );
       return;
     }
@@ -213,7 +223,7 @@ wss.on('connection', (ws) => {
     if (msg.type === 'world_snapshot') {
       // Only current host broadcasts authoritative world snapshot
       if (room.hostId !== clientId) return;
-      broadcastRoom(room, { type: 'world_snapshot', data: msg.data }, clientId);
+      broadcastRoom(room, { type: 'world_snapshot', data: msg.data }, clientId, true);
       return;
     }
 
@@ -222,6 +232,15 @@ wss.on('connection', (ws) => {
       broadcastRoom(
         room,
         { type: 'action', from: clientId, action: msg.action, payload: msg.payload },
+        clientId
+      );
+      return;
+    }
+
+    if (msg.type === 'action_batch' && Array.isArray(msg.items)) {
+      broadcastRoom(
+        room,
+        { type: 'action_batch', from: clientId, items: msg.items },
         clientId
       );
     }
