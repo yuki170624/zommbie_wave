@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VOXEL BARRACK DEFENSE - 拠点防衛サバイバル</title>
-  <link rel="stylesheet" href="css/style.css?v=253" />
+  <link rel="stylesheet" href="css/style.css?v=273" />
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
@@ -24,7 +24,7 @@
     <div class="title-left-column">
       <div class="title-eyebrow">
         <span>VOXEL BARRACK DEFENSE</span>
-        <span class="title-version-badge">Ver. 2.5.2</span>
+        <span class="title-version-badge">Ver. 2.7.2</span>
       </div>
       <h1 class="title-heading">バラック・<br />ディフェンス</h1>
       <p class="title-sub">家を守り抜き、素材を集めて要塞化せよ。</p>
@@ -32,6 +32,12 @@
       <div class="voxel-panel title-card">
         <label class="field-label" for="callsign-input">コールサイン</label>
         <input id="callsign-input" class="voxel-input" type="text" value="兵士" maxlength="14" />
+
+        <label class="field-label">視点モード（プレイ中 [V] でも切替可）</label>
+        <div class="view-mode-selector" id="view-mode-selector">
+          <button type="button" id="btn-mode-topdown" class="voxel-btn voxel-btn-mini view-mode-btn active">見下ろし視点</button>
+          <button type="button" id="btn-mode-fps" class="voxel-btn voxel-btn-mini view-mode-btn">1人称視点 (FPS)</button>
+        </div>
 
         <!-- Continue Saved Game Box (shown automatically when a save exists) -->
         <div id="save-resume-box" class="save-resume-box hidden">
@@ -72,18 +78,18 @@
 
       <div class="controls-legend">
         <div><span>WASD</span> 移動</div>
-        <div><span>マウス</span> 照準</div>
+        <div><span>マウス</span> 照準 / 視点</div>
         <div><span>左クリック</span> 射撃・採掘・設置</div>
         <div><span>右クリック</span> 狙い撃ち(長押し)・回復・回転</div>
+        <div><span>V</span> 視点切替 (見下ろし⇔FPS)</div>
         <div><span>R</span> リロード / 回転</div>
         <div><span>1~6 / ホイール</span> 切替</div>
-        <div><span>F</span> アイテム拾う</div>
+        <div><span>F / X</span> 拾う / 手持ちを捨てる</div>
         <div><span>E</span> チェスト / 作業台</div>
-        <div><span>Tab</span> インベントリ</div>
-        <div><span>Esc</span> メニュー</div>
+        <div><span>Tab / Esc</span> 荷物 / メニュー</div>
       </div>
     </div>
-    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.5.2</div>
+    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.7.2</div>
   </div>
 
   <!-- ================= IN-GAME HUD ================= -->
@@ -131,6 +137,7 @@
         <button id="hud-room-code-btn" class="voxel-btn voxel-btn-mini room-code-pill hidden" title="クリックで部屋コードをコピー">
           コード: <strong id="hud-room-code-val">------</strong> <span class="copy-tag">コピー</span>
         </button>
+        <button id="btn-view-hud" class="voxel-btn voxel-btn-mini" title="見下ろし視点 ⇔ 1人称視点(FPS) を切り替え [V]">視点: 見下ろし [V]</button>
         <button id="btn-mute" class="voxel-btn voxel-btn-mini" title="効果音 ON/OFF">音: ON</button>
       </div>
       <div id="notice-feed"></div>
@@ -150,7 +157,7 @@
     <div class="hud-bottom-left">
       <div id="hotbar-list" class="hotbar-vertical"></div>
       <div class="hud-keyhints">
-        [右長押し] 狙い撃ち ・ [1~6] 切替 ・ [Tab] 荷物 ・ [R] 装填 ・ [F] 拾う ・ [E] チェスト/作業台
+        [V] 視点 ・ [右長押し] 狙う ・ [1~6] 切替 ・ [F] 拾う ・ [X] 捨てる ・ [R] 装填 ・ [E] チェスト/作業台
       </div>
     </div>
 
@@ -196,7 +203,7 @@
           <div id="pane-chest" class="tab-pane hidden">
             <div class="pane-title-row">
               <h3>家のチェスト <span id="chest-cap-label">(18マス)</span></h3>
-              <span class="pane-hint">Shift+クリック / ドラッグで出し入れ</span>
+              <span class="pane-hint">Alt+左クリックでチェストへ移動 / Shift+クリック・ドラッグでも可</span>
             </div>
             <div id="chest-locked-msg" class="locked-banner hidden">
               チェストを使うには、家の南口から家の中に入ってください。
@@ -248,17 +255,17 @@
               <div class="guide-block">
                 <div class="guide-title">インベントリ仕様</div>
                 <ul>
-                  <li>1マスにつき1種類のアイテムを収納できます。</li>
+                  <li><strong>武器はスロット 1〜6（ホットバー）専用</strong>です。インベントリ (6×5) には入らず、1〜6が埋まっていると新しい武器は拾えません（チェスト保管は可）。</li>
                   <li><strong>素材・弾薬・回復薬・塀・罠・アタッチメント</strong>は同じアイテムを重ねて（スタック）収納できます。</li>
-                  <li><strong>武器・つるはし・斧・防具</strong>は重ねられません（1マスに1個）。</li>
+                  <li>床に落ちたアイテムは <strong>1分間（60秒）</strong> 拾われないと自動で消滅します。</li>
                 </ul>
               </div>
               <div class="guide-block">
                 <div class="guide-title">操作テクニック</div>
                 <ul>
-                  <li><strong>ドラッグ＆ドロップ</strong>：マス移動・スタック合算・銃へアタッチメント装着</li>
-                  <li><strong>右クリック</strong>：回復薬を使う / 防具を装備する</li>
-                  <li><strong>Shift + クリック</strong>：チェストと素早く出し入れ</li>
+                  <li><strong>ドラッグ＆ドロップ</strong>：マス移動・スタック合算・同じ武器の融合強化・銃へパーツ装着</li>
+                  <li><strong>[X] キー / Alt + クリック</strong>：手持ちの武器やアイテムを床に捨てる</li>
+                  <li><strong>Alt + 左クリック（チェスト表示中）</strong>：カーソルを合わせたアイテムをチェストへ移動（チェスト側なら手持ちへ）</li><li><strong>アタッチメント</strong>：拾うと銃に自動装着（同じものが装着済みなら拾えません）</li>
                 </ul>
               </div>
               <div class="guide-block">
@@ -294,7 +301,7 @@
 
           <div class="pane-title-row" style="margin-top: 10px;">
             <h3>インベントリ (6×5)</h3>
-            <span class="pane-hint">素材は重複可 / 武器は1マス1個</span>
+            <span class="pane-hint">素材・弾薬は重複可 / 武器は1〜6専用</span>
           </div>
           <div id="bag-grid" class="item-grid grid-6"></div>
         </div>
@@ -316,6 +323,7 @@
         </button>
       </div>
       <button id="btn-resume" class="voxel-btn voxel-btn-primary">再開</button>
+      <button id="btn-toggle-view-pause" class="voxel-btn">視点切替：現在 見下ろし [V]</button>
       <button id="btn-save-now" class="voxel-btn voxel-btn-amber">現在の状態をセーブ</button>
       <button id="btn-save-and-title" class="voxel-btn voxel-btn-green">セーブしてタイトルへ戻る</button>
       <button id="btn-restart-pause" class="voxel-btn">最初からやり直す</button>
@@ -344,14 +352,14 @@
   <!-- Scripts (works both on http://localhost and file://) -->
   <script src="lib/three.min.js"></script>
   <script src="lib/peerjs.min.js"></script>
-  <script src="js/data.js?v=253"></script>
-  <script src="js/sound.js?v=253"></script>
-  <script src="js/inventory.js?v=253"></script>
-  <script src="js/voxels.js?v=253"></script>
-  <script src="js/postfx.js?v=253"></script>
-  <script src="js/world.js?v=255"></script>
-  <script src="js/net.js?v=254"></script>
-  <script src="js/game.js?v=253"></script>
-  <script src="js/ui.js?v=253"></script>
+  <script src="js/data.js?v=273"></script>
+  <script src="js/sound.js?v=273"></script>
+  <script src="js/inventory.js?v=273"></script>
+  <script src="js/voxels.js?v=273"></script>
+  <script src="js/postfx.js?v=273"></script>
+  <script src="js/world.js?v=273"></script>
+  <script src="js/net.js?v=273"></script>
+  <script src="js/game.js?v=273"></script>
+  <script src="js/ui.js?v=273"></script>
 </body>
 </html>

@@ -94,6 +94,10 @@ window.Game = window.Game || {};
       return this.hotbar[this.selectedHotbar] || null;
     }
 
+    hasEmptyHotbarSlot() {
+      return this.hotbar.some((s) => s === null);
+    }
+
     // Weapon stats with attachments & upgradeLv (Lv.1 -> Lv.100) applied!
     getWeaponStats(inst) {
       if (!inst) return null;
@@ -218,12 +222,16 @@ window.Game = window.Game || {};
       if (!def) return 0;
 
       // Non-stackable items (weapons, tools, armor): 1 per slot, never stack!
+      // Weapons ONLY go into hotbar (1-6) and NEVER enter the 6x5 bag inventory!
       if (!def.stackable) {
         let added = 0;
         const total = existingInstance ? 1 : (count || 1);
-        const preferred = (def.category === 'weapon' || def.category === 'tool')
-          ? [this.hotbar, this.bag]
-          : [this.bag, this.hotbar];
+        const preferred =
+          def.category === 'weapon'
+            ? [this.hotbar]
+            : def.category === 'tool'
+              ? [this.hotbar, this.bag]
+              : [this.bag, this.hotbar];
 
         for (let n = 0; n < total; n++) {
           let placed = false;
@@ -284,6 +292,7 @@ window.Game = window.Game || {};
       if (!arr) return false;
       const def = G.ITEMS[itemInst.id];
       if (!def) return false;
+      if (containerName === 'bag' && def.category === 'weapon') return false;
 
       if (!def.stackable) {
         const emptyIdx = arr.findIndex((s) => s === null);
@@ -342,6 +351,17 @@ window.Game = window.Game || {};
         return this.attachToWeapon(fromCont, fromIdx, toCont, toIdx);
       }
 
+      // Weapons are strictly forbidden from entering the 6x5 bag inventory (neither by move nor swap)!
+      if (toCont === 'bag' && srcDef.category === 'weapon') {
+        return 'no_weapon_in_bag';
+      }
+      if (fromCont === 'bag' && dst && dstDef && dstDef.category === 'weapon') {
+        // Exception: if same weapon (legacy save), allow fusing into hotbar/chest below
+        if (src.id !== dst.id) {
+          return 'no_weapon_in_bag';
+        }
+      }
+
       // Empty destination -> move
       if (!dst) {
         this.setSlot(toCont, toIdx, src);
@@ -349,7 +369,7 @@ window.Game = window.Game || {};
         return true;
       }
 
-      // Same stackable item -> merge stacks (Weapons/Tools/Armor NEVER stack!)
+      // Same stackable item -> merge stacks
       if (src.id === dst.id && srcDef.stackable && dstDef.stackable) {
         const maxStack = dstDef.maxStack || 64;
         const space = maxStack - dst.count;
@@ -364,10 +384,245 @@ window.Game = window.Game || {};
         }
       }
 
+      // Same non-stackable equipment (weapon / tool / armor) -> FUSE into 1 stronger item!
+      if (
+        src.id === dst.id &&
+        !srcDef.stackable &&
+        (srcDef.category === 'weapon' || srcDef.category === 'tool' || srcDef.category === 'armor')
+      ) {
+        const maxLv = G.MAX_UPGRADE_LEVEL || 100;
+        const dstLv = dst.upgradeLv || 1;
+        const srcLv = src.upgradeLv || 1;
+        if (dstLv < maxLv) {
+          dst.upgradeLv = Math.min(maxLv, dstLv + Math.max(1, srcLv));
+          // Preserve any attachments on consumed gun
+          if (src.attachments) {
+            Object.values(src.attachments).forEach((aid) => {
+              if (aid) this.addItem(aid, 1);
+            });
+          }
+          if (dstDef.weaponType === 'gun') {
+            dst.ammo = this.getWeaponStats(dst).magSize;
+          }
+          this.setSlot(fromCont, fromIdx, null);
+          return 'fused';
+        }
+      }
+
       // Otherwise swap
       this.setSlot(toCont, toIdx, src);
       this.setSlot(fromCont, fromIdx, dst);
       return true;
+    }
+
+    // Find the strongest owned copy of an equipment item that can still be fused (< Lv.100)
+    findFusionTarget(itemId) {
+      const def = G.ITEMS[itemId];
+      if (!def || def.stackable) return null;
+      if (def.category !== 'weapon' && def.category !== 'tool' && def.category !== 'armor') return null;
+      const maxLv = G.MAX_UPGRADE_LEVEL || 100;
+      let best = null;
+      const check = (it) => {
+        if (!it || it.id !== itemId) return;
+        const lv = it.upgradeLv || 1;
+        if (lv >= maxLv) return;
+        if (!best || lv > (best.upgradeLv || 1)) best = it;
+      };
+      check(this.equip.head);
+      check(this.equip.body);
+      for (const it of this.hotbar) check(it);
+      if (def.category !== 'weapon') {
+        for (const it of this.bag) check(it);
+      }
+      return best;
+    }
+
+    // Relocate any legacy weapons found inside 6x5 bag (from older saves) into hotbar or house chest
+    relocateBagWeapons() {
+      for (let i = 0; i < this.bag.length; i++) {
+        const it = this.bag[i];
+        if (!it) continue;
+        const def = G.ITEMS[it.id];
+        if (!def || def.category !== 'weapon') continue;
+
+        // 1) Fuse if player already holds same weapon in hotbar
+        const fuseTarget = this.findFusionTarget(it.id);
+        if (fuseTarget && fuseTarget !== it) {
+          const maxLv = G.MAX_UPGRADE_LEVEL || 100;
+          fuseTarget.upgradeLv = Math.min(maxLv, (fuseTarget.upgradeLv || 1) + Math.max(1, it.upgradeLv || 1));
+          if (it.attachments) {
+            Object.values(it.attachments).forEach((aid) => {
+              if (aid) this.addItem(aid, 1);
+            });
+          }
+          if (def.weaponType === 'gun') {
+            fuseTarget.ammo = this.getWeaponStats(fuseTarget).magSize;
+          }
+          this.bag[i] = null;
+          continue;
+        }
+
+        // 2) Move to empty hotbar slot (1-6)
+        const hbIdx = this.hotbar.findIndex((s) => s === null);
+        if (hbIdx !== -1) {
+          this.hotbar[hbIdx] = it;
+          this.bag[i] = null;
+          continue;
+        }
+
+        // 3) Store safely in house chest
+        let chIdx = this.chest.findIndex((s) => s === null);
+        if (chIdx === -1) {
+          this.chest.push(null);
+          chIdx = this.chest.length - 1;
+        }
+        this.chest[chIdx] = it;
+        this.bag[i] = null;
+      }
+    }
+
+    // Auto-fuse a picked-up duplicate equipment into the player's existing one!
+    fuseDroppedEquipment(itemId, savedInstance) {
+      const target = this.findFusionTarget(itemId);
+      if (!target) return null;
+      const maxLv = G.MAX_UPGRADE_LEVEL || 100;
+      const gainLv = savedInstance && savedInstance.upgradeLv ? Math.max(1, savedInstance.upgradeLv) : 1;
+      target.upgradeLv = Math.min(maxLv, (target.upgradeLv || 1) + gainLv);
+      if (savedInstance && savedInstance.attachments) {
+        Object.values(savedInstance.attachments).forEach((aid) => {
+          if (aid) this.addItem(aid, 1);
+        });
+      }
+      const def = G.ITEMS[itemId];
+      if (def && def.weaponType === 'gun') {
+        target.ammo = this.getWeaponStats(target).magSize;
+      }
+      return { fused: true, newLv: target.upgradeLv, item: target };
+    }
+
+    // Count & batch-fuse all duplicate weapons/tools/armor in equip + hotbar + bag
+    countDuplicateEquipment() {
+      const seen = new Set();
+      let dupes = 0;
+      const scan = (it) => {
+        if (!it) return;
+        const def = G.ITEMS[it.id];
+        if (!def || def.stackable) return;
+        if (def.category !== 'weapon' && def.category !== 'tool' && def.category !== 'armor') return;
+        if (seen.has(it.id)) dupes++;
+        else seen.add(it.id);
+      };
+      scan(this.equip.head);
+      scan(this.equip.body);
+      for (const it of this.hotbar) scan(it);
+      for (const it of this.bag) scan(it);
+      return dupes;
+    }
+
+    fuseAllDuplicates() {
+      const maxLv = G.MAX_UPGRADE_LEVEL || 100;
+      const primaryById = new Map();
+      let fusedCount = 0;
+
+      // Priority order for keeping primary item: equip -> hotbar -> bag (highest upgradeLv wins)
+      const slots = [];
+      if (this.equip.head) slots.push({ cont: 'equip', idx: 'head', item: this.equip.head });
+      if (this.equip.body) slots.push({ cont: 'equip', idx: 'body', item: this.equip.body });
+      this.hotbar.forEach((it, i) => { if (it) slots.push({ cont: 'hotbar', idx: i, item: it }); });
+      this.bag.forEach((it, i) => { if (it) slots.push({ cont: 'bag', idx: i, item: it }); });
+
+      for (const s of slots) {
+        const def = G.ITEMS[s.item.id];
+        if (!def || def.stackable) continue;
+        if (def.category !== 'weapon' && def.category !== 'tool' && def.category !== 'armor') continue;
+
+        const existing = primaryById.get(s.item.id);
+        if (!existing) {
+          primaryById.set(s.item.id, s);
+        } else {
+          // Fuse into whichever has higher level (keep earlier slot as primary)
+          const curLv = existing.item.upgradeLv || 1;
+          const addLv = Math.max(1, s.item.upgradeLv || 1);
+          if (curLv < maxLv) {
+            existing.item.upgradeLv = Math.min(maxLv, curLv + addLv);
+            if (s.item.attachments) {
+              Object.values(s.item.attachments).forEach((aid) => {
+                if (aid) this.addItem(aid, 1);
+              });
+            }
+            if (def.weaponType === 'gun') {
+              existing.item.ammo = this.getWeaponStats(existing.item).magSize;
+            }
+            this.setSlot(s.cont, s.idx, null);
+            fusedCount++;
+          }
+        }
+      }
+      return fusedCount;
+    }
+
+    // Check whether a dropped/crafted attachment can be auto-equipped onto any gun in hotbar (1-6)
+    checkAttachmentAutoEquip(attItemId) {
+      const attDef = G.ITEMS[attItemId];
+      if (!attDef || attDef.category !== 'attachment' || !attDef.attSlot) {
+        return { status: 'invalid' };
+      }
+      const slotKey = attDef.attSlot;
+
+      // Priority: currently selected hotbar slot first, then hotbar 1..6 in order
+      const order = [];
+      if (this.selectedHotbar >= 0 && this.selectedHotbar < this.hotbarSize) {
+        order.push(this.selectedHotbar);
+      }
+      for (let i = 0; i < this.hotbarSize; i++) {
+        if (i !== this.selectedHotbar) order.push(i);
+      }
+
+      let gunCount = 0;
+      for (const idx of order) {
+        const it = this.hotbar[idx];
+        if (!it) continue;
+        const gDef = G.ITEMS[it.id];
+        if (!gDef || gDef.weaponType !== 'gun') continue;
+        gunCount++;
+        const curAtt = it.attachments ? it.attachments[slotKey] : null;
+        if (!curAtt) {
+          return { status: 'can_equip', gun: it, slotIdx: idx, gunName: gDef.name };
+        }
+        if (curAtt !== attItemId) {
+          return { status: 'can_equip', gun: it, slotIdx: idx, gunName: gDef.name };
+        }
+      }
+
+      if (gunCount === 0) return { status: 'no_gun' };
+      return { status: 'already_equipped' };
+    }
+
+    // Automatically attach a picked-up attachment directly onto a gun in hotbar (1-6)
+    autoEquipAttachment(attItemId) {
+      const check = this.checkAttachmentAutoEquip(attItemId);
+      if (check.status !== 'can_equip') return check;
+
+      const attDef = G.ITEMS[attItemId];
+      const gun = check.gun;
+      if (!gun.attachments) {
+        gun.attachments = { optic: null, light: null, mag: null, muzzle: null };
+      }
+      const slotKey = attDef.attSlot;
+      const prevAtt = gun.attachments[slotKey];
+      gun.attachments[slotKey] = attItemId;
+      if (prevAtt && prevAtt !== attItemId) {
+        this.addItem(prevAtt, 1);
+      }
+      const stats = this.getWeaponStats(gun);
+      if (stats) {
+        if (slotKey === 'mag') {
+          gun.ammo = stats.magSize;
+        } else if (gun.ammo > stats.magSize) {
+          gun.ammo = stats.magSize;
+        }
+      }
+      return { status: 'equipped', gun, slotIdx: check.slotIdx, gunName: check.gunName };
     }
 
     // Attach an attachment item from slot -> gun in target slot

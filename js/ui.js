@@ -7,7 +7,7 @@ window.Game = window.Game || {};
   'use strict';
 
   const CAT_LABELS = {
-    weapon: '武器（スタック不可）',
+    weapon: '武器（スロット1〜6専用・インベントリ格納不可）',
     tool: '採取ツール（スタック不可）',
     armor: '防具（スタック不可）',
     material: '素材（スタック可能）',
@@ -36,6 +36,8 @@ window.Game = window.Game || {};
       this.el = {
         titleScreen: document.getElementById('title-screen'),
         callsignInput: document.getElementById('callsign-input'),
+        btnModeTopdown: document.getElementById('btn-mode-topdown'),
+        btnModeFps: document.getElementById('btn-mode-fps'),
         btnStart: document.getElementById('btn-start-game'),
         saveResumeBox: document.getElementById('save-resume-box'),
         saveMetaText: document.getElementById('save-meta-text'),
@@ -82,6 +84,7 @@ window.Game = window.Game || {};
         bossFill: document.getElementById('hud-boss-fill'),
 
         noticeFeed: document.getElementById('notice-feed'),
+        btnViewHud: document.getElementById('btn-view-hud'),
         btnMute: document.getElementById('btn-mute'),
         worldPrompt: document.getElementById('world-prompt'),
         stationChest: document.getElementById('station-label-chest'),
@@ -124,6 +127,7 @@ window.Game = window.Game || {};
 
         pauseModal: document.getElementById('pause-modal'),
         btnResume: document.getElementById('btn-resume'),
+        btnToggleViewPause: document.getElementById('btn-toggle-view-pause'),
         btnSaveNow: document.getElementById('btn-save-now'),
         btnSaveAndTitle: document.getElementById('btn-save-and-title'),
         btnRestartPause: document.getElementById('btn-restart-pause'),
@@ -141,6 +145,32 @@ window.Game = window.Game || {};
 
       this.bindEvents();
       this.renderSaveUI();
+      this.syncViewModeUI();
+    }
+
+    syncViewModeUI() {
+      const isFps = !!(this.game && this.game.viewMode === 'fps');
+      if (this.el.btnModeTopdown) {
+        this.el.btnModeTopdown.classList.toggle('active', !isFps);
+      }
+      if (this.el.btnModeFps) {
+        this.el.btnModeFps.classList.toggle('active', isFps);
+      }
+      if (this.el.btnViewHud) {
+        this.el.btnViewHud.textContent = isFps ? '視点: 1人称 [V]' : '視点: 見下ろし [V]';
+      }
+      if (this.el.btnToggleViewPause) {
+        this.el.btnToggleViewPause.textContent = isFps
+          ? '視点切替：現在 1人称 (FPS) [V]'
+          : '視点切替：現在 見下ろし [V]';
+      }
+      if (this.el.reticle) {
+        this.el.reticle.classList.toggle('fps-center', isFps);
+        if (isFps) {
+          this.el.reticle.style.left = '50%';
+          this.el.reticle.style.top = '50%';
+        }
+      }
     }
 
     renderSaveUI() {
@@ -161,6 +191,27 @@ window.Game = window.Game || {};
     }
 
     bindEvents() {
+      if (this.el.btnModeTopdown) {
+        this.el.btnModeTopdown.addEventListener('click', () => {
+          this.game.setViewMode('topdown', false);
+        });
+      }
+      if (this.el.btnModeFps) {
+        this.el.btnModeFps.addEventListener('click', () => {
+          this.game.setViewMode('fps', false);
+        });
+      }
+      if (this.el.btnViewHud) {
+        this.el.btnViewHud.addEventListener('click', () => {
+          this.game.toggleViewMode();
+        });
+      }
+      if (this.el.btnToggleViewPause) {
+        this.el.btnToggleViewPause.addEventListener('click', () => {
+          this.game.toggleViewMode();
+        });
+      }
+
       this.el.btnStart.addEventListener('click', () => {
         this.game.startGame(this.el.callsignInput.value, false);
       });
@@ -400,6 +451,7 @@ window.Game = window.Game || {};
     }
 
     returnToTitle() {
+      if (this.game.exitPointerLock) this.game.exitPointerLock();
       if (this.game.net) this.game.net.disconnect();
       if (this.el.btnCreateRoom) this.el.btnCreateRoom.disabled = false;
       if (this.el.btnCreateRoomSave) this.el.btnCreateRoomSave.disabled = false;
@@ -419,8 +471,12 @@ window.Game = window.Game || {};
       document.body.classList.remove('playing-cursor');
       this.el.titleScreen.classList.remove('hidden');
       this.game.state = 'title';
+      if (this.game.player && this.game.player.mesh) {
+        this.game.player.mesh.visible = true;
+      }
       this.game.world.resetWorld();
       this.renderSaveUI();
+      this.syncViewModeUI();
     }
 
     onGameStart() {
@@ -440,6 +496,7 @@ window.Game = window.Game || {};
       if (this.el.statusBanner) this.el.statusBanner.classList.add('hidden');
       this.clearLootLabels();
       this.el.playerName.textContent = this.game.playerName;
+      this.syncViewModeUI();
       this.renderNetStatus();
       this.renderAll();
     }
@@ -465,6 +522,11 @@ window.Game = window.Game || {};
     }
 
     updateReticle(x, y) {
+      if (this.game && this.game.viewMode === 'fps') {
+        this.el.reticle.style.left = '50%';
+        this.el.reticle.style.top = '50%';
+        return;
+      }
       this.el.reticle.style.left = x + 'px';
       this.el.reticle.style.top = y + 'px';
     }
@@ -797,7 +859,32 @@ window.Game = window.Game || {};
         }
       } else if (nearDrop) {
         const def = G.ITEMS[nearDrop.itemId];
-        promptHtml = `<kbd class="prompt-key">F</kbd> 拾う：${def.name}${def.stackable ? ' x' + nearDrop.count : ''}`;
+        const fuseTarget =
+          def && !def.stackable && this.game.inv.findFusionTarget
+            ? this.game.inv.findFusionTarget(nearDrop.itemId)
+            : null;
+        if (fuseTarget) {
+          const curLv = fuseTarget.upgradeLv || 1;
+          promptHtml = `<kbd class="prompt-key">F</kbd> 融合強化：${def.name}（Lv.${curLv} → Lv.${Math.min(100, curLv + 1)}）`;
+        } else if (def && def.category === 'attachment' && this.game.inv.checkAttachmentAutoEquip) {
+          const chk = this.game.inv.checkAttachmentAutoEquip(nearDrop.itemId);
+          if (chk.status === 'can_equip') {
+            promptHtml = `<kbd class="prompt-key">F</kbd> 拾って自動装着：${def.name} → ${chk.gunName}`;
+          } else if (chk.status === 'already_equipped') {
+            promptHtml = `${def.name}：すでに同じアタッチメントが装着済みのため拾えません`;
+          } else {
+            promptHtml = `${def.name}：装着できる銃がないため拾えません`;
+          }
+        } else if (
+          def &&
+          def.category === 'weapon' &&
+          this.game.inv.hasEmptyHotbarSlot &&
+          !this.game.inv.hasEmptyHotbarSlot()
+        ) {
+          promptHtml = `スロット(1〜6)満杯：${def.name} は拾えません（<kbd class="prompt-key">X</kbd> で手持ちを捨てる）`;
+        } else {
+          promptHtml = `<kbd class="prompt-key">F</kbd> 拾う：${def.name}${def.stackable ? ' x' + nearDrop.count : ''}`;
+        }
       } else if (p.insideHouse) {
         const cp = this.game.world.getChestWorldPos();
         const bp = this.game.world.getBenchWorldPos();
@@ -889,33 +976,29 @@ window.Game = window.Game || {};
 
           el.className = cls;
           el.style.setProperty('--loot-accent', def.color || '#9aa6b2');
-          const star =
-            def.rarity === 'legendary' ? '★★ ' : def.rarity === 'epic' ? '★ ' : '';
-          const cntHtml = def.stackable ? `<span class="loot-cnt">×${d.count}</span>` : '';
-          el.innerHTML = `<span class="loot-fkey">F</span><span class="loot-ico">${G.getItemIconSVG(d.itemId)}</span><span class="loot-name">${star}${def.name}</span>${cntHtml}`;
+          // Compact icon-only visual badge (no text clutter on screen!)
+          el.innerHTML = `<span class="loot-ico">${G.getItemIconSVG(d.itemId)}</span>`;
           wrap.appendChild(el);
           entry = { el, count: d.count, baseCls: cls };
           this.lootLabelMap.set(d.id, entry);
         } else if (entry.count !== d.count && def.stackable) {
           entry.count = d.count;
-          const cntEl = entry.el.querySelector('.loot-cnt');
-          if (cntEl) cntEl.textContent = '×' + d.count;
         }
 
         const dist = Math.hypot(d.x - p.x, d.z - p.z);
-        if (dist > 28) {
+        if (dist > 26) {
           entry.el.style.display = 'none';
           continue;
         }
 
-        tmpV.set(d.x, 1.02, d.z).project(cam);
+        tmpV.set(d.x, 0.95, d.z).project(cam);
         if (tmpV.z > 1) {
           entry.el.style.display = 'none';
           continue;
         }
         const sx = (tmpV.x * 0.5 + 0.5) * w;
         const sy = (-tmpV.y * 0.5 + 0.5) * h;
-        if (sx < -80 || sx > w + 80 || sy < -40 || sy > h + 40) {
+        if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) {
           entry.el.style.display = 'none';
           continue;
         }
@@ -928,21 +1011,21 @@ window.Game = window.Game || {};
               : def.category === 'weapon' || def.category === 'armor' || def.category === 'tool'
                 ? 1
                 : 0;
-        visible.push({ entry, sx, sy, dist, prio });
+        visible.push({ entry, sx, sy, dist, prio, expiring: d.age >= 52.0 });
       }
 
-      // 3) Sort nearest & highest-rarity first, then nudge overlapping labels upward cleanly!
+      // 3) Sort nearest & highest-rarity first, then gently separate overlapping icons
       visible.sort((a, b) => (b.prio !== a.prio ? b.prio - a.prio : a.dist - b.dist));
       const placed = [];
       for (let i = 0; i < visible.length; i++) {
         const item = visible[i];
         let x = item.sx;
         let y = item.sy;
-        for (let iter = 0; iter < 5; iter++) {
+        for (let iter = 0; iter < 4; iter++) {
           let hit = false;
           for (let j = 0; j < placed.length; j++) {
-            if (Math.abs(x - placed[j].x) < 98 && Math.abs(y - placed[j].y) < 25) {
-              y -= 26;
+            if (Math.abs(x - placed[j].x) < 28 && Math.abs(y - placed[j].y) < 28) {
+              y -= 28;
               hit = true;
               break;
             }
@@ -956,6 +1039,7 @@ window.Game = window.Game || {};
         el.style.top = Math.round(y) + 'px';
         el.classList.toggle('near', item.dist <= 2.6);
         el.classList.toggle('far', item.dist > 15);
+        el.classList.toggle('expiring', !!item.expiring);
       }
     }
 
@@ -1189,19 +1273,45 @@ window.Game = window.Game || {};
         const parsedFromIdx = fromC === 'equip' ? fromI : parseInt(fromI, 10);
         const parsedToIdx = toC === 'equip' ? toI : parseInt(toI, 10);
 
-        if (this.game.inv.moveSlot(fromC, parsedFromIdx, toC, parsedToIdx)) {
-          G.sound.playPickup();
+        const moveRes = this.game.inv.moveSlot(fromC, parsedFromIdx, toC, parsedToIdx);
+        if (moveRes === 'no_weapon_in_bag') {
+          this.pushNotice('武器はインベントリ(6×5)に入れられません（スロット1〜6 またはチェストのみ）', 'warn');
+          return;
+        }
+        if (moveRes) {
+          if (moveRes === 'fused') {
+            const fusedItem = this.game.inv.getSlot(toC, parsedToIdx);
+            const fDef = fusedItem ? G.ITEMS[fusedItem.id] : null;
+            G.sound.playLevelUp();
+            if (fDef) {
+              this.pushNotice(`★ ${fDef.name} を融合強化！ Lv.${fusedItem.upgradeLv} になった！`, 'good');
+            }
+          } else {
+            G.sound.playPickup();
+          }
           if (fromC === 'chest' || toC === 'chest') this.game.syncChestToPeers();
           this.game.syncPlayerVisuals();
           this.renderAll();
         }
       };
 
-      // Shift+Click quick transfer between Bag/Hotbar and Chest
+      // Alt+Click: move to chest while chest is open (otherwise drop onto ground) / Shift+Click quick transfer
       slotEl.onclick = (e) => {
         if (!item) return;
+        const realIdx = cont === 'equip' ? idx : parseInt(idx, 10);
+        if (e.altKey) {
+          e.preventDefault();
+          this.hideTooltip();
+          const chestOpen = this.activeTab === 'chest' && this.game.player.insideHouse;
+          if (chestOpen && cont !== 'equip') {
+            this.moveSlotToChestOrBack(cont, realIdx);
+          } else {
+            this.game.dropSlotItem(cont, realIdx);
+          }
+          return;
+        }
         if (e.shiftKey) {
-          this.handleQuickTransfer(cont, cont === 'equip' ? idx : parseInt(idx, 10));
+          this.handleQuickTransfer(cont, realIdx);
         } else if (cont === 'hotbar') {
           this.game.selectHotbar(parseInt(idx, 10));
           this.renderModalGrids();
@@ -1241,15 +1351,44 @@ window.Game = window.Game || {};
       slotEl.onmouseleave = () => this.hideTooltip();
     }
 
+    // Alt+Left-Click while chest is open: Bag/Hotbar -> Chest, Chest -> Hotbar/Bag
+    moveSlotToChestOrBack(cont, idx) {
+      const item = this.game.inv.getSlot(cont, idx);
+      if (!item) return;
+      const def = G.ITEMS[item.id];
+      if (cont === 'chest') {
+        this.handleQuickTransfer(cont, idx);
+        return;
+      }
+      const prevCount = item.count;
+      const movedAll = this.game.inv.addToContainer('chest', item);
+      if (movedAll) {
+        this.game.inv.setSlot(cont, idx, null);
+        if (cont === 'hotbar' && idx === this.game.player.reloadingSlot) {
+          this.game.player.reloadTimer = 0;
+        }
+      }
+      if (movedAll || item.count < prevCount) {
+        G.sound.playPickup();
+        this.pushNotice(`${def ? def.name : 'アイテム'} をチェストへ移動しました`, 'loot');
+        this.game.syncChestToPeers();
+        this.game.syncPlayerVisuals();
+        this.renderAll();
+      } else {
+        this.pushNotice('チェストに空きがありません', 'warn');
+      }
+    }
+
     handleQuickTransfer(cont, idx) {
       const item = this.game.inv.getSlot(cont, idx);
       if (!item) return;
+      const def = G.ITEMS[item.id];
       if (this.activeTab === 'chest' && this.game.player.insideHouse) {
         if (cont === 'chest') {
-          // Chest -> Bag/Hotbar
-          const added = this.game.inv.addItem(item.id, item.count, G.ITEMS[item.id].stackable ? null : item);
+          // Chest -> Bag/Hotbar (weapons only enter hotbar 1-6!)
+          const added = this.game.inv.addItem(item.id, item.count, def.stackable ? null : item);
           if (added > 0) {
-            if (!G.ITEMS[item.id].stackable || added >= item.count) {
+            if (!def.stackable || added >= item.count) {
               this.game.inv.setSlot('chest', idx, null);
             } else {
               item.count -= added;
@@ -1258,6 +1397,8 @@ window.Game = window.Game || {};
             this.game.syncChestToPeers();
             this.game.syncPlayerVisuals();
             this.renderAll();
+          } else if (def && def.category === 'weapon') {
+            this.pushNotice('スロット 1〜6 が埋まっているため武器を取り出せません', 'warn');
           }
         } else if (cont === 'bag' || cont === 'hotbar') {
           // Bag/Hotbar -> Chest
@@ -1279,6 +1420,10 @@ window.Game = window.Game || {};
           this.renderAll();
         }
       } else if (cont === 'hotbar') {
+        if (def && def.category === 'weapon') {
+          this.pushNotice('武器はインベントリに入れられません（チェストへ預けるか [Alt+クリック] で捨てられます）', 'warn');
+          return;
+        }
         // Quick move hotbar -> bag
         if (this.game.inv.addToContainer('bag', item)) {
           this.game.inv.setSlot('hotbar', idx, null);
@@ -1296,6 +1441,9 @@ window.Game = window.Game || {};
       this.el.chestCapLabel.textContent = `(${chest.length}マス)`;
       this.el.chestLockedMsg.classList.toggle('hidden', inside);
       this.el.chestGrid.innerHTML = '';
+      // Wider chest grid at higher house levels so up to 60 slots fit without any scrollbar
+      const chestCols = chest.length > 36 ? 10 : chest.length > 24 ? 8 : 6;
+      this.el.chestGrid.className = `item-grid grid-${chestCols}`;
 
       if (!inside) return;
 
@@ -1518,6 +1666,29 @@ window.Game = window.Game || {};
 
       this.el.customWeaponContent.innerHTML = '';
 
+      const dupCount = inv.countDuplicateEquipment ? inv.countDuplicateEquipment() : 0;
+      if (dupCount > 0) {
+        const fuseBar = document.createElement('div');
+        fuseBar.className = 'fuse-banner';
+        fuseBar.innerHTML = `
+          <div>
+            <strong>ダブった装備が ${dupCount} 個あります</strong>
+            <div style="font-size:11px;color:#cfe0d0;">同じ武器・防具・ツールを1つに融合してレベルアップできます（ドラッグで重ねても融合可能）</div>
+          </div>
+          <button id="btn-fuse-all" class="voxel-btn voxel-btn-amber voxel-btn-mini">まとめて融合強化</button>
+        `;
+        fuseBar.querySelector('#btn-fuse-all').addEventListener('click', () => {
+          const n = inv.fuseAllDuplicates();
+          if (n > 0) {
+            G.sound.playLevelUp();
+            this.game.syncPlayerVisuals();
+            this.pushNotice(`★ 重複装備 ${n} 個を融合強化しました！`, 'good');
+            this.renderAll();
+          }
+        });
+        this.el.customWeaponContent.appendChild(fuseBar);
+      }
+
       if (itemsToUpgrade.length === 0) {
         this.el.customWeaponContent.innerHTML =
           '<div class="locked-banner">強化できる武器・防具・ツールがありません。</div>';
@@ -1690,6 +1861,11 @@ window.Game = window.Game || {};
         <div class="tt-cat">${CAT_LABELS[def.category] || def.category}</div>
         <div class="tt-desc">${def.desc}</div>
         ${statsHtml ? `<div class="tt-stats">${statsHtml}</div>` : ''}
+        <div style="margin-top:5px;font-size:10px;color:#8fa0b0;">${
+          this.activeTab === 'chest' && this.game.player.insideHouse
+            ? '[Alt + 左クリック] チェストへ移動（チェスト内なら手持ちへ）'
+            : '[Alt + クリック] 床に捨てる（1分後に消滅）'
+        }</div>
       `;
       this.el.tooltip.classList.remove('hidden');
       this.moveTooltip(x, y);

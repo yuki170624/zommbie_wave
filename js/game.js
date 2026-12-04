@@ -19,12 +19,24 @@ window.Game = window.Game || {};
       this.state = 'title'; // 'title' | 'playing' | 'paused' | 'gameover'
       this.modalOpen = null; // null | 'inventory' | 'chest' | 'workbench'
       this.playerName = '兵士';
+      this.viewModeKey = 'vbd26_view_mode';
+      let initViewMode = 'topdown';
+      try {
+        if (localStorage.getItem(this.viewModeKey) === 'fps') initViewMode = 'fps';
+      } catch {}
+      if (typeof location !== 'undefined' && location.search.indexOf('fps=1') !== -1) {
+        initViewMode = 'fps';
+      }
+      this.viewMode = initViewMode; // 'topdown' | 'fps'
 
       // Player state
       this.player = {
         x: 0,
         z: 5.5,
         yaw: 0,
+        pitch: 0,
+        recoilPitch: 0,
+        moving: false,
         hp: 100,
         maxHp: 100,
         speed: 6.8,
@@ -91,6 +103,7 @@ window.Game = window.Game || {};
 
       // Build initial title background world
       this.world.resetWorld();
+      this.world.setViewMode(this.viewMode);
       this.player.mesh = G.Voxels.createPlayerMesh();
       this.player.mesh.position.set(0, 0, 5.5);
       this.world.scene.add(this.player.mesh);
@@ -100,13 +113,91 @@ window.Game = window.Game || {};
       requestAnimationFrame((t) => this.loop(t));
     }
 
+    // --- Camera Perspective Mode Switching (Top-Down Tactical <-> First-Person FPS!) ---
+    setViewMode(mode, notify) {
+      const next = mode === 'fps' ? 'fps' : 'topdown';
+      this.viewMode = next;
+      try {
+        localStorage.setItem(this.viewModeKey, next);
+      } catch {}
+      this.world.setViewMode(next);
+
+      if (next === 'topdown') {
+        this.player.pitch = 0;
+        this.player.recoilPitch = 0;
+        this.exitPointerLock();
+        if (this.state !== 'title') {
+          this.world.setHouseRoofHidden(this.player.insideHouse);
+        }
+      } else {
+        this.mouse.screenX = window.innerWidth / 2;
+        this.mouse.screenY = window.innerHeight / 2;
+      }
+
+      if (this.player.mesh) {
+        if (this.state === 'title') {
+          this.player.mesh.visible = true;
+        } else {
+          this.player.mesh.visible = this.player.deadRespawnTimer <= 0 && next !== 'fps';
+        }
+      }
+
+      if (this.ui && this.ui.syncViewModeUI) {
+        this.ui.syncViewModeUI();
+      }
+      if (notify && this.ui) {
+        if (next === 'fps') {
+          this.ui.pushNotice('1人称視点 (FPS) モードへ切替（画面クリックでマウス照準・[V]で戻す）', 'info');
+        } else {
+          this.ui.pushNotice('見下ろし視点（タクティカル）モードへ切替（[V]で1人称へ）', 'info');
+        }
+      }
+    }
+
+    toggleViewMode() {
+      this.setViewMode(this.viewMode === 'fps' ? 'topdown' : 'fps', true);
+    }
+
+    requestFpsPointerLock() {
+      if (this.viewMode !== 'fps' || this.state !== 'playing' || this.modalOpen) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.pointerLockElement !== this.canvas &&
+        this.canvas &&
+        this.canvas.requestPointerLock
+      ) {
+        try {
+          const p = this.canvas.requestPointerLock();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch {}
+      }
+    }
+
+    exitPointerLock() {
+      if (typeof document !== 'undefined' && document.pointerLockElement && document.exitPointerLock) {
+        try {
+          document.exitPointerLock();
+        } catch {}
+      }
+    }
+
     bindInputs() {
+      // Prevent the browser menu bar from stealing focus when holding Alt (used for Alt+Click chest transfer)
+      const blockAlt = (e) => {
+        if ((e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight') && this.state !== 'title') {
+          e.preventDefault();
+        }
+      };
+      window.addEventListener('keydown', blockAlt);
+      window.addEventListener('keyup', blockAlt);
+
       window.addEventListener('keydown', (e) => {
         if (this.state === 'title') return;
         const code = e.code;
 
         if (code === 'Escape') {
           e.preventDefault();
+          this.exitPointerLock();
           if (this.modalOpen) {
             this.closeModal();
           } else if (this.state === 'playing') {
@@ -120,6 +211,13 @@ window.Game = window.Game || {};
         }
 
         if (this.state !== 'playing') return;
+
+        if (!this.modalOpen && code === 'KeyV' && !e.repeat) {
+          e.preventDefault();
+          this.toggleViewMode();
+          return;
+        }
+
         if (this.player.infected || this.player.deadRespawnTimer > 0) return;
 
         if (code === 'Tab' || code === 'KeyI') {
@@ -148,6 +246,8 @@ window.Game = window.Game || {};
 
         if (code === 'KeyF') {
           this.tryPickupNearest();
+        } else if (code === 'KeyX' && !e.repeat) {
+          this.dropSelectedHotbarItem();
         } else if (code === 'KeyR') {
           const sel = this.inv.getSelectedItem();
           if (sel && G.ITEMS[sel.id].category === 'buildable') {
@@ -174,6 +274,19 @@ window.Game = window.Game || {};
       });
 
       window.addEventListener('mousemove', (e) => {
+        if (this.state === 'playing' && !this.modalOpen && this.viewMode === 'fps') {
+          if (typeof document !== 'undefined' && document.pointerLockElement === this.canvas) {
+            const sens = this.player.isAiming ? 0.00145 : 0.00235;
+            this.player.yaw -= (e.movementX || 0) * sens;
+            this.player.pitch = Math.max(
+              -1.18,
+              Math.min(1.18, (this.player.pitch || 0) - (e.movementY || 0) * sens)
+            );
+          }
+          this.mouse.screenX = window.innerWidth / 2;
+          this.mouse.screenY = window.innerHeight / 2;
+          return;
+        }
         this.mouse.screenX = e.clientX;
         this.mouse.screenY = e.clientY;
         if (this.ui) this.ui.updateReticle(e.clientX, e.clientY);
@@ -182,9 +295,12 @@ window.Game = window.Game || {};
       window.addEventListener('mousedown', (e) => {
         G.sound.init();
         if (this.state !== 'playing' || this.modalOpen) return;
-        if (this.player.infected || this.player.deadRespawnTimer > 0) return;
-        // Ignore clicks on HUD buttons (like Mute / Room Code Copy)
+        // Ignore clicks on HUD buttons (like Mute / View Toggle / Room Code Copy)
         if (e.target && e.target.closest && e.target.closest('button, input, a, .voxel-panel')) return;
+        if (this.viewMode === 'fps') {
+          this.requestFpsPointerLock();
+        }
+        if (this.player.infected || this.player.deadRespawnTimer > 0) return;
         if (e.button === 0) {
           this.mouse.downLeft = true;
           this.mouse.justPressedLeft = true;
@@ -243,9 +359,15 @@ window.Game = window.Game || {};
       this.drops = [];
 
       // Reset player
+      if (typeof location !== 'undefined' && location.search.indexOf('fps=1') !== -1) {
+        this.viewMode = 'fps';
+      }
       this.player.x = 0;
       this.player.z = 5.4;
       this.player.yaw = 0;
+      this.player.pitch = 0;
+      this.player.recoilPitch = 0;
+      this.player.moving = false;
       this.player.hp = 100;
       this.player.maxHp = 100;
       this.player.fireCooldown = 0;
@@ -260,8 +382,9 @@ window.Game = window.Game || {};
       this.player.infectedTimer = 0;
       this.player.infectedAttackCooldown = 0;
       this.player.deadRespawnTimer = 0;
+      this.world.setViewMode(this.viewMode);
       if (this.player.mesh) {
-        this.player.mesh.visible = true;
+        this.player.mesh.visible = this.viewMode !== 'fps';
         G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
       }
 
@@ -332,7 +455,11 @@ window.Game = window.Game || {};
       this.modalOpen = null;
       this.ui.onGameStart();
       this.ui.pushNotice('サバイバル開始！ゾンビから家を守り抜け', 'info');
-      this.ui.pushNotice('家の南口から中に入り、チェストや作業台を使えます', 'info');
+      if (this.viewMode === 'fps') {
+        this.ui.pushNotice('1人称視点モード：画面クリックでマウス照準（[V]で見下ろし視点へ切替）', 'info');
+      } else {
+        this.ui.pushNotice('家の南口から中に入り、チェストや作業台を使えます（[V]で1人称視点へ切替）', 'info');
+      }
 
       // Optional verification URL hooks (zero effect during normal play)
       if (typeof location !== 'undefined' && location.search.indexOf('infect=1') !== -1) {
@@ -361,6 +488,7 @@ window.Game = window.Game || {};
       if (typeof location !== 'undefined' && location.search.indexOf('loot=1') !== -1) {
         this.spawnDrop('wood', 8, -2.6, 6.2);
         this.spawnDrop('stone', 5, -2.2, 6.4);
+        this.spawnDrop('handgun', 1, 0.8, 5.5);
         this.spawnDrop('ammo_rifle', 24, 1.5, 5.6);
         this.spawnDrop('medkit', 1, 2.8, 6.4);
         this.spawnDrop('shotgun', 1, -0.5, 7.6);
@@ -495,6 +623,7 @@ window.Game = window.Game || {};
             count: d.count,
             x: +d.x.toFixed(2),
             z: +d.z.toFixed(2),
+            age: +(d.age || 0).toFixed(1),
           })),
         };
         localStorage.setItem(this.saveKey, JSON.stringify(payload));
@@ -570,6 +699,9 @@ window.Game = window.Game || {};
         }
       }
       this.inv.selectedHotbar = Math.max(0, Math.min(this.inv.hotbarSize - 1, data.inv.selectedHotbar || 0));
+      if (this.inv.relocateBagWeapons) {
+        this.inv.relocateBagWeapons();
+      }
 
       // Restore structures & perimeter wall level
       this.wallLevel = data.wallLevel || 0;
@@ -584,9 +716,15 @@ window.Game = window.Game || {};
       }
 
       // Restore player state
+      if (typeof location !== 'undefined' && location.search.indexOf('fps=1') !== -1) {
+        this.viewMode = 'fps';
+      }
       this.player.x = data.player ? data.player.x : 0;
       this.player.z = data.player ? data.player.z : this.world.houseBounds.hd + 2.5;
       this.player.yaw = data.player ? data.player.yaw : 0;
+      this.player.pitch = 0;
+      this.player.recoilPitch = 0;
+      this.player.moving = false;
       this.syncPlayerMaxHp(false);
       this.player.hp = Math.max(1, Math.min(this.player.maxHp, data.player ? data.player.hp : this.player.maxHp));
       this.player.fireCooldown = 0;
@@ -600,8 +738,9 @@ window.Game = window.Game || {};
       this.player.infectedTimer = 0;
       this.player.infectedAttackCooldown = 0;
       this.player.deadRespawnTimer = 0;
+      this.world.setViewMode(this.viewMode);
       if (this.player.mesh) {
-        this.player.mesh.visible = true;
+        this.player.mesh.visible = this.viewMode !== 'fps';
         G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
       }
       this.player.insideHouse = this.world.isPointInsideHouse(this.player.x, this.player.z);
@@ -636,7 +775,8 @@ window.Game = window.Game || {};
 
       if (Array.isArray(data.drops)) {
         data.drops.forEach((d) => {
-          this.spawnDrop(d.itemId, d.count, d.x, d.z, d.id, true);
+          const sp = this.spawnDrop(d.itemId, d.count, d.x, d.z, d.id, true);
+          if (sp && d.age) sp.age = Math.min(59, Math.max(0, d.age));
         });
       }
 
@@ -673,9 +813,13 @@ window.Game = window.Game || {};
 
     syncPlayerVisuals() {
       this.syncPlayerMaxHp(true);
+      const sel = this.inv.getSelectedItem();
+      if (this.world.fpsRig && G.Voxels.updateFpsHeldMesh) {
+        G.Voxels.updateFpsHeldMesh(this.world.fpsRig, sel);
+      }
       const m = this.player.mesh;
       if (!m) return;
-      G.Voxels.updatePlayerHeldMesh(m, this.inv.getSelectedItem());
+      G.Voxels.updatePlayerHeldMesh(m, sel);
       const ud = m.userData;
       const headItem = this.inv.equip.head;
       const bodyItem = this.inv.equip.body;
@@ -687,6 +831,7 @@ window.Game = window.Game || {};
     }
 
     openModal(type) {
+      this.exitPointerLock();
       this.modalOpen = type;
       this.keys = {};
       this.mouse.downLeft = false;
@@ -818,7 +963,7 @@ window.Game = window.Game || {};
       this.world.setHouseRoofHidden(true);
       if (this.player.mesh) {
         G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
-        this.player.mesh.visible = true;
+        this.player.mesh.visible = this.viewMode !== 'fps';
       }
       G.sound.playRespawn();
       this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0x6ee2ff, 3.2, 0.45);
@@ -1024,10 +1169,33 @@ window.Game = window.Game || {};
         return true;
       }
 
-      // Verify inventory space before consuming
+      // Attachments auto-equip onto an available gun in hotbar (1-6)
+      if (def && def.category === 'attachment') {
+        const attRes = this.inv.autoEquipAttachment(rec.result);
+        if (attRes.status === 'equipped') {
+          this.inv.consumeMaterials(rec.cost, includeChest);
+          G.sound.playBuild();
+          this.ui.pushNotice(`⚙ ${def.name} を作成し、${attRes.gunName} に自動装着しました！`, 'good');
+          this.syncPlayerVisuals();
+          this.ui.renderAll();
+          return true;
+        }
+        if (attRes.status === 'already_equipped') {
+          this.ui.pushNotice(`所持中のすべての銃に「${def.name}」がすでに装着済みです`, 'warn');
+        } else {
+          this.ui.pushNotice(`装着できる銃がないため「${def.name}」を作成できません`, 'warn');
+        }
+        return false;
+      }
+
+      // Verify inventory space before consuming (weapons require an open 1-6 hotbar slot!)
       const added = this.inv.addItem(rec.result, rec.count);
       if (added <= 0) {
-        this.ui.pushNotice('インベントリに空きがありません', 'warn');
+        if (def && def.category === 'weapon') {
+          this.ui.pushNotice('武器スロット（1〜6）が埋まっています！枠を空けてから作成してください', 'warn');
+        } else {
+          this.ui.pushNotice('インベントリに空きがありません', 'warn');
+        }
         return false;
       }
       this.inv.consumeMaterials(rec.cost, includeChest);
@@ -1371,6 +1539,9 @@ window.Game = window.Game || {};
         1.0,
         (this.player.recoilAmount || 0) + (heavyGun ? 0.85 : 0.42) * (isAiming ? 0.72 : 1.0)
       );
+      const pitchKick =
+        (heavyGun ? 0.068 : stats.special === 'flame' ? 0.006 : 0.026) * (isAiming ? 0.52 : 1.0);
+      this.player.recoilPitch = Math.min(0.26, (this.player.recoilPitch || 0) + pitchKick);
       if (this.ui && this.ui.pulseReticle) this.ui.pulseReticle(heavyGun && !isAiming);
       const shakeBase =
         stats.special === 'rocket'
@@ -1880,23 +2051,38 @@ window.Game = window.Game || {};
     harvestResourceDestroy(r, index, toolDef, yieldMult) {
       this.world.scene.remove(r.mesh);
       this.world.resources.splice(index, 1);
-      const mult = (yieldMult || 1) * Math.max(1, this.getWaveLootScale() * 0.7);
+      const mult = (yieldMult || 1) * Math.max(1, this.getWaveLootScale() * 0.72);
+      const isPick = toolDef.toolType === 'pickaxe';
 
       if (r.type === 'tree') {
-        const base = toolDef.toolType === 'axe' ? 5 + Math.floor(Math.random() * 4) : 2;
+        const base = toolDef.toolType === 'axe' ? 6 + Math.floor(Math.random() * 4) : 2;
         this.spawnDrop('wood', Math.max(2, Math.round(base * mult)), r.x, r.z);
         this.world.spawnParticles(r.x, 1.5, r.z, 0x225e3d, 14, 4.2, 0.22);
       } else {
-        const base = toolDef.toolType === 'pickaxe' ? 5 + Math.floor(Math.random() * 4) : 2;
-        this.spawnDrop('stone', Math.max(2, Math.round(base * mult)), r.x, r.z);
-        if (r.hasOre) {
-          const scrapBase = toolDef.toolType === 'pickaxe' ? 3 + Math.floor(Math.random() * 3) : 1;
-          this.spawnDrop('scrap', Math.max(1, Math.round(scrapBase * mult)), r.x + 0.6, r.z + 0.4);
-          if (Math.random() < 0.42) {
-            this.spawnDrop('electronics', Math.max(1, Math.round(1 * mult * 0.6)), r.x - 0.5, r.z - 0.4);
-          }
+        const oreKind = r.oreKind || (r.hasOre ? 'iron' : 'none');
+        if (oreKind === 'iron') {
+          const scrapBase = isPick ? 5 + Math.floor(Math.random() * 4) : 2;
+          const stoneBase = isPick ? 3 + Math.floor(Math.random() * 3) : 1;
+          this.spawnDrop('scrap', Math.max(2, Math.round(scrapBase * mult)), r.x + 0.35, r.z + 0.25);
+          this.spawnDrop('stone', Math.max(1, Math.round(stoneBase * mult)), r.x - 0.35, r.z - 0.25);
+          this.world.spawnParticles(r.x, 1.1, r.z, 0xc8d4e0, 16, 4.4, 0.2);
+        } else if (oreKind === 'sulfur') {
+          const gpBase = isPick ? 5 + Math.floor(Math.random() * 4) : 2;
+          const stoneBase = isPick ? 3 + Math.floor(Math.random() * 2) : 1;
+          this.spawnDrop('gunpowder', Math.max(2, Math.round(gpBase * mult)), r.x + 0.35, r.z + 0.25);
+          this.spawnDrop('stone', Math.max(1, Math.round(stoneBase * mult)), r.x - 0.35, r.z - 0.25);
+          this.world.spawnParticles(r.x, 1.1, r.z, 0xff8c2b, 16, 4.4, 0.2);
+        } else if (oreKind === 'crystal') {
+          const elBase = isPick ? 3 + Math.floor(Math.random() * 3) : 1;
+          const scrapBase = isPick ? 3 + Math.floor(Math.random() * 2) : 1;
+          this.spawnDrop('electronics', Math.max(1, Math.round(elBase * mult * 0.85)), r.x + 0.35, r.z + 0.25);
+          this.spawnDrop('scrap', Math.max(1, Math.round(scrapBase * mult)), r.x - 0.35, r.z - 0.25);
+          this.world.spawnParticles(r.x, 1.1, r.z, 0x4ef2b8, 18, 4.6, 0.2);
+        } else {
+          const base = isPick ? 6 + Math.floor(Math.random() * 4) : 2;
+          this.spawnDrop('stone', Math.max(2, Math.round(base * mult)), r.x, r.z);
+          this.world.spawnParticles(r.x, 1.0, r.z, 0x808991, 14, 4.2, 0.2);
         }
-        this.world.spawnParticles(r.x, 1.0, r.z, 0x808991, 14, 4.2, 0.2);
       }
     }
 
@@ -2113,18 +2299,18 @@ window.Game = window.Game || {};
         return;
       }
 
-      // Guaranteed material or ammo drop (88%) scaled generously for Lv.100 castle & gear progression!
-      if (roll < 0.88) {
+      // Reduced material drop rate (34%) so floor stays clean and mining/chopping feels rewarding!
+      if (roll < 0.34) {
         const matRoll = Math.random();
-        if (matRoll < 0.26) this.spawnDrop('wood', Math.max(2, Math.round((2 + Math.random() * 3) * lootScale)), z.x, z.z);
-        else if (matRoll < 0.48) this.spawnDrop('stone', Math.max(2, Math.round((2 + Math.random() * 3) * lootScale)), z.x, z.z);
-        else if (matRoll < 0.72) this.spawnDrop('scrap', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
-        else if (matRoll < 0.86) this.spawnDrop('gunpowder', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
-        else this.spawnDrop('electronics', Math.max(1, Math.round((1 + Math.random() * 1.5) * lootScale * 0.75)), z.x, z.z);
+        if (matRoll < 0.25) this.spawnDrop('wood', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.48) this.spawnDrop('stone', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.72) this.spawnDrop('scrap', Math.max(2, Math.round((2 + Math.random() * 2) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.87) this.spawnDrop('gunpowder', Math.max(2, Math.round((2 + Math.random() * 2) * lootScale)), z.x, z.z);
+        else this.spawnDrop('electronics', Math.max(1, Math.round((1 + Math.random() * 1.2) * lootScale * 0.7)), z.x, z.z);
       }
 
-      // Ammo drop chance (includes heavy weapon ammo at higher waves or when owned)
-      if (Math.random() < 0.38) {
+      // Ammo drop chance (20% — helpful without flooding the ground)
+      if (Math.random() < 0.20) {
         const ar = Math.random();
         let ammoId = ar < 0.42 ? 'ammo_9mm' : ar < 0.68 ? 'ammo_shell' : 'ammo_rifle';
         if (this.wave >= 6 && ar > 0.88) ammoId = 'ammo_fuel';
@@ -2155,9 +2341,9 @@ window.Game = window.Game || {};
         return;
       }
 
-      // Standard special gear / weapon / tool / attachment drop chance
+      // Reduced standard gear / weapon / tool / attachment drop chance (duplicates also auto-fuse when picked up!)
       const specialRoll = Math.random();
-      if (specialRoll < 0.13 + Math.min(0.06, this.wave * 0.008)) {
+      if (specialRoll < 0.065 + Math.min(0.035, this.wave * 0.003)) {
         const pool = [
           'smg',
           'shotgun',
@@ -2179,36 +2365,94 @@ window.Game = window.Game || {};
       }
     }
 
-    spawnDrop(itemId, count, x, z, dropId, fromRemote) {
+    spawnDrop(itemId, count, x, z, dropId, fromRemote, savedInstance) {
       const def = G.ITEMS[itemId];
-      if (!def) return;
+      if (!def) return null;
+      const finalCount = def.stackable ? count : 1;
+
+      // Merge nearby fresh (<15s old) stackable drops of the same item without resetting the 60s timer!
+      if (!fromRemote && def.stackable) {
+        for (let i = 0; i < this.drops.length; i++) {
+          const ex = this.drops[i];
+          if (ex.itemId === itemId && ex.age < 15 && Math.hypot(ex.x - x, ex.z - z) < 2.2) {
+            ex.count += finalCount;
+            return ex;
+          }
+        }
+      }
+
       const id = dropId || 'd' + Math.random().toString(36).slice(2, 9);
       const mesh = G.Voxels.createLootMesh(itemId);
       mesh.position.set(x, 0, z);
       this.world.scene.add(mesh);
-      const finalCount = def.stackable ? count : 1;
-      this.drops.push({
+      const dropEntry = {
         id,
         itemId,
         count: finalCount,
         x,
         z,
         age: 0,
+        savedInstance: savedInstance || null,
         mesh,
-      });
-      if (!fromRemote && def.rarity === 'legendary' && this.ui) {
+      };
+      this.drops.push(dropEntry);
+      if (!fromRemote && !savedInstance && def.rarity === 'legendary' && this.ui) {
         this.ui.pushNotice(`★★ 超激レア武器「${def.name}」がドロップした！`, 'good');
-      } else if (!fromRemote && def.rarity === 'epic' && this.ui) {
+      } else if (!fromRemote && !savedInstance && def.rarity === 'epic' && this.ui) {
         this.ui.pushNotice(`★ 激レア武器「${def.name}」がドロップした！`, 'info');
       }
       if (!fromRemote && this.net.isOnline()) {
         this.net.sendAction('drop_spawn', { id, itemId, count: finalCount, x: +x.toFixed(2), z: +z.toFixed(2) });
       }
+      return dropEntry;
+    }
+
+    dropSlotItem(cont, idx) {
+      const item = this.inv.getSlot(cont, idx);
+      if (!item) return false;
+      const def = G.ITEMS[item.id];
+      if (!def) return false;
+
+      if (cont === 'hotbar' && idx === this.player.reloadingSlot) {
+        this.player.reloadTimer = 0;
+      }
+      this.inv.setSlot(cont, idx, null);
+
+      const fx = Math.sin(this.player.yaw);
+      const fz = Math.cos(this.player.yaw);
+      const obs = this.world.raycastObstacle(this.player.x, this.player.z, fx, fz, 1.15);
+      const dropDist = obs ? Math.max(0.15, obs.dist - 0.35) : 0.85;
+      const dx = this.player.x + fx * dropDist + (Math.random() - 0.5) * 0.25;
+      const dz = this.player.z + fz * dropDist + (Math.random() - 0.5) * 0.25;
+
+      this.spawnDrop(item.id, item.count, dx, dz, null, false, def.stackable ? null : item);
+      if (cont === 'chest') this.syncChestToPeers();
+      G.sound.playPickup();
+      this.syncPlayerVisuals();
+      if (this.ui) {
+        this.ui.pushNotice(
+          `${def.name}${def.stackable && item.count > 1 ? ' x' + item.count : ''} を捨てました（1分後に消滅）`,
+          'info'
+        );
+        this.ui.renderAll();
+      }
+      return true;
+    }
+
+    dropSelectedHotbarItem() {
+      return this.dropSlotItem('hotbar', this.inv.selectedHotbar);
     }
 
     tryPickupNearest() {
       let pickedAny = false;
-      // Pick up all drops within 2.5m radius (starting with closest) so looting feels snappy!
+      let fusedAny = false;
+      let warnedWeaponFull = false;
+      let warnedBagFull = false;
+      let warnedAttDup = false;
+      let warnedAttNoGun = false;
+
+      // Pick up drops within 2.6m radius (starting with closest).
+      // Weapons ONLY enter hotbar slots 1-6 (or fuse if duplicate); attachments auto-equip onto guns!
       this.drops.sort(
         (a, b) =>
           Math.hypot(a.x - this.player.x, a.z - this.player.z) -
@@ -2220,13 +2464,88 @@ window.Game = window.Game || {};
         const dist = Math.hypot(d.x - this.player.x, d.z - this.player.z);
         if (dist > 2.6) break;
 
-        const added = this.inv.addItem(d.itemId, d.count);
+        const def = G.ITEMS[d.itemId];
+        if (!def) continue;
+
+        // 0) Attachment -> Auto-equip directly onto a gun! If all guns already have the same attachment, CANNOT pick up!
+        if (def.category === 'attachment') {
+          let equippedCount = 0;
+          while (d.count > 0) {
+            const attRes = this.inv.autoEquipAttachment(d.itemId);
+            if (attRes.status === 'equipped') {
+              equippedCount++;
+              d.count -= 1;
+              pickedAny = true;
+              this.world.spawnParticles(this.player.x, 1.3, this.player.z, 0x6ee2ff, 10, 3.6, 0.14);
+              this.ui.pushNotice(
+                `⚙ ${def.name} を ${attRes.gunName} に自動装着しました！`,
+                'good'
+              );
+            } else {
+              if (equippedCount === 0) {
+                if (attRes.status === 'already_equipped' && !warnedAttDup) {
+                  warnedAttDup = true;
+                  this.ui.pushNotice(
+                    `すでに同じアタッチメント（${def.name}）が付いているため拾えません`,
+                    'warn'
+                  );
+                } else if (attRes.status === 'no_gun' && !warnedAttNoGun) {
+                  warnedAttNoGun = true;
+                  this.ui.pushNotice(
+                    `装着できる銃がないため ${def.name} を拾えません`,
+                    'warn'
+                  );
+                }
+              }
+              break;
+            }
+          }
+          if (d.count <= 0) {
+            this.world.scene.remove(d.mesh);
+            this.drops.splice(i, 1);
+            i--;
+            this.net.sendAction('drop_pickup', { id: d.id });
+          }
+          continue;
+        }
+
+        // 1) Duplicate Weapon/Tool/Armor? Auto-fuse into existing gear for instant +Lv!
+        if (
+          !def.stackable &&
+          (def.category === 'weapon' || def.category === 'tool' || def.category === 'armor')
+        ) {
+          const fuseRes = this.inv.fuseDroppedEquipment(d.itemId, d.savedInstance);
+          if (fuseRes) {
+            pickedAny = true;
+            fusedAny = true;
+            this.world.spawnParticles(this.player.x, 1.3, this.player.z, 0xffd54f, 12, 3.8, 0.14);
+            this.ui.pushNotice(
+              `★ ${def.name} を融合強化！ Lv.${fuseRes.newLv} になった！`,
+              'good'
+            );
+            this.world.scene.remove(d.mesh);
+            this.drops.splice(i, 1);
+            i--;
+            this.net.sendAction('drop_pickup', { id: d.id });
+            continue;
+          }
+        }
+
+        // 2) Standard pickup (weapons strictly require an empty 1-6 hotbar slot!)
+        const added = this.inv.addItem(
+          d.itemId,
+          d.count,
+          !def.stackable && d.savedInstance ? d.savedInstance : null
+        );
         if (added > 0) {
           d.count -= added;
           pickedAny = true;
-          const def = G.ITEMS[d.itemId];
+          const lvTxt =
+            !def.stackable && d.savedInstance && d.savedInstance.upgradeLv > 1
+              ? ` Lv.${d.savedInstance.upgradeLv}`
+              : '';
           this.ui.pushNotice(
-            `${def.name}${def.stackable ? ' x' + added : ''} を入手`,
+            `${def.name}${lvTxt}${def.stackable ? ' x' + added : ''} を入手`,
             def.category === 'weapon' || def.category === 'tool' ? 'good' : 'loot'
           );
           if (d.count <= 0) {
@@ -2235,16 +2554,27 @@ window.Game = window.Game || {};
             i--;
             this.net.sendAction('drop_pickup', { id: d.id });
           }
-          // Only pick one non-stackable or multiple stackables cleanly
-          if (!def.stackable) break;
+        } else if (def.category === 'weapon') {
+          if (!warnedWeaponFull) {
+            warnedWeaponFull = true;
+            this.ui.pushNotice(
+              'スロット 1〜6 が埋まっているため武器を拾えません！（枠を空けるか [X] で捨ててください）',
+              'warn'
+            );
+          }
+          // Continue loop so stackable materials/ammo nearby can still be picked up!
+          continue;
         } else {
-          this.ui.pushNotice('インベントリがいっぱいです！家のチェストに預けてください', 'warn');
-          break;
+          if (!warnedBagFull) {
+            warnedBagFull = true;
+            this.ui.pushNotice('インベントリがいっぱいです！不要なアイテムを整理するかチェストへ', 'warn');
+          }
         }
       }
 
       if (pickedAny) {
-        G.sound.playPickup();
+        if (fusedAny) G.sound.playLevelUp();
+        else G.sound.playPickup();
         this.syncPlayerVisuals();
         this.ui.renderHotbar();
         this.ui.renderAmmoPanel();
@@ -2253,14 +2583,36 @@ window.Game = window.Game || {};
 
     // --- Update Loops ---
     updatePlaying(dt) {
-      // 1) Update raycast mouse world position
-      const ndcX = (this.mouse.screenX / window.innerWidth) * 2 - 1;
-      const ndcY = -(this.mouse.screenY / window.innerHeight) * 2 + 1;
-      this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.world.camera);
-      const hitPt = new THREE.Vector3();
-      if (this.raycaster.ray.intersectPlane(this.groundPlane, hitPt)) {
-        this.mouse.worldX = hitPt.x;
-        this.mouse.worldZ = hitPt.z;
+      // 1) Update raycast mouse world position (FPS uses screen center + smart forward placement fallback!)
+      if (this.viewMode === 'fps') {
+        this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.world.camera);
+        const hitPt = new THREE.Vector3();
+        const hit = this.raycaster.ray.intersectPlane(this.groundPlane, hitPt);
+        const fx = Math.sin(this.player.yaw);
+        const fz = Math.cos(this.player.yaw);
+        if (hit) {
+          const d = Math.hypot(hitPt.x - this.player.x, hitPt.z - this.player.z);
+          const dot = (hitPt.x - this.player.x) * fx + (hitPt.z - this.player.z) * fz;
+          if (dot > 0 && d <= 24) {
+            this.mouse.worldX = hitPt.x;
+            this.mouse.worldZ = hitPt.z;
+          } else {
+            this.mouse.worldX = this.player.x + fx * 4.5;
+            this.mouse.worldZ = this.player.z + fz * 4.5;
+          }
+        } else {
+          this.mouse.worldX = this.player.x + fx * 4.5;
+          this.mouse.worldZ = this.player.z + fz * 4.5;
+        }
+      } else {
+        const ndcX = (this.mouse.screenX / window.innerWidth) * 2 - 1;
+        const ndcY = -(this.mouse.screenY / window.innerHeight) * 2 + 1;
+        this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.world.camera);
+        const hitPt = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.groundPlane, hitPt)) {
+          this.mouse.worldX = hitPt.x;
+          this.mouse.worldZ = hitPt.z;
+        }
       }
 
       // 2) Player movement & aiming (or Respawn Wait / Infected Zombie AI!)
@@ -2276,6 +2628,7 @@ window.Game = window.Game || {};
         !!this.mouse.downRight;
 
       if (this.player.deadRespawnTimer > 0) {
+        this.player.moving = false;
         this.player.deadRespawnTimer -= dt;
         this.world.updatePlacementGhost(null);
         if (this.player.deadRespawnTimer <= 0) {
@@ -2288,17 +2641,47 @@ window.Game = window.Game || {};
           this.curePlayerInfection('natural');
         } else {
           this.updateInfectedPlayerAI(dt);
+          this.player.moving = this.player.walkPhase > 0;
         }
       } else if (!this.modalOpen) {
         let mx = 0;
         let mz = 0;
-        if (this.keys['KeyW'] || this.keys['ArrowUp']) mz -= 1;
-        if (this.keys['KeyS'] || this.keys['ArrowDown']) mz += 1;
-        if (this.keys['KeyA'] || this.keys['ArrowLeft']) mx -= 1;
-        if (this.keys['KeyD'] || this.keys['ArrowRight']) mx += 1;
+
+        if (this.viewMode === 'fps') {
+          // Optional arrow-key look support alongside Pointer Lock mouse look
+          const turnSpeed = this.player.isAiming ? 1.55 : 2.35;
+          if (this.keys['ArrowLeft']) this.player.yaw += turnSpeed * dt;
+          if (this.keys['ArrowRight']) this.player.yaw -= turnSpeed * dt;
+          if (this.keys['ArrowUp']) {
+            this.player.pitch = Math.max(-1.18, Math.min(1.18, (this.player.pitch || 0) + 1.35 * dt));
+          }
+          if (this.keys['ArrowDown']) {
+            this.player.pitch = Math.max(-1.18, Math.min(1.18, (this.player.pitch || 0) - 1.35 * dt));
+          }
+
+          let fwd = 0;
+          let strafe = 0;
+          if (this.keys['KeyW']) fwd += 1;
+          if (this.keys['KeyS']) fwd -= 1;
+          if (this.keys['KeyD']) strafe += 1;
+          if (this.keys['KeyA']) strafe -= 1;
+
+          const fx = Math.sin(this.player.yaw);
+          const fz = Math.cos(this.player.yaw);
+          const rx = -fz;
+          const rz = fx;
+          mx = fx * fwd + rx * strafe;
+          mz = fz * fwd + rz * strafe;
+        } else {
+          if (this.keys['KeyW'] || this.keys['ArrowUp']) mz -= 1;
+          if (this.keys['KeyS'] || this.keys['ArrowDown']) mz += 1;
+          if (this.keys['KeyA'] || this.keys['ArrowLeft']) mx -= 1;
+          if (this.keys['KeyD'] || this.keys['ArrowRight']) mx += 1;
+        }
 
         const moveSpeed = this.player.speed * (this.player.isAiming ? 0.56 : 1.0);
         const len = Math.hypot(mx, mz);
+        this.player.moving = len > 0;
         if (len > 0) {
           mx /= len;
           mz /= len;
@@ -2311,13 +2694,15 @@ window.Game = window.Game || {};
 
         this.world.resolveEntityCollision(this.player, this.player.radius, true);
 
-        // Aim toward mouse cursor
-        this.player.yaw = Math.atan2(
-          this.mouse.worldX - this.player.x,
-          this.mouse.worldZ - this.player.z
-        );
+        // Aim toward mouse cursor ONLY in Top-Down mode (FPS uses direct yaw/pitch look!)
+        if (this.viewMode !== 'fps') {
+          this.player.yaw = Math.atan2(
+            this.mouse.worldX - this.player.x,
+            this.mouse.worldZ - this.player.z
+          );
+        }
 
-        // Check whether player is inside the house -> auto-hide roof to reveal interior & chest!
+        // Check whether player is inside the house -> auto-hide roof in Top-Down mode!
         const nowInside = this.world.isPointInsideHouse(this.player.x, this.player.z);
         if (nowInside !== this.player.insideHouse) {
           this.player.insideHouse = nowInside;
@@ -2347,6 +2732,8 @@ window.Game = window.Game || {};
         } else {
           this.world.updatePlacementGhost(null);
         }
+      } else {
+        this.player.moving = false;
       }
 
       // Optional test dummy respawn countdown (only active when ?infect_ally=1)
@@ -2390,6 +2777,11 @@ window.Game = window.Game || {};
       } else {
         this.player.recoilKickYaw = 0;
       }
+      if ((this.player.recoilPitch || 0) > 0.0005) {
+        this.player.recoilPitch += (0 - this.player.recoilPitch) * Math.min(1, dt * 10.5);
+      } else {
+        this.player.recoilPitch = 0;
+      }
 
       // Live reticle bloom & ADS indicator update!
       if (this.ui && this.ui.updateReticleSpread) {
@@ -2414,8 +2806,9 @@ window.Game = window.Game || {};
         }
       }
 
-      // Animate player mesh (apply live horizontal recoil kick to character aim!)
+      // Animate player mesh (hide own 3rd-person body in FPS mode so camera never clips head!)
       const pm = this.player.mesh;
+      pm.visible = this.player.deadRespawnTimer <= 0 && this.viewMode !== 'fps';
       pm.position.set(this.player.x, 0, this.player.z);
       pm.rotation.y = this.player.yaw + (this.player.recoilKickYaw || 0);
       const swingLeg = Math.sin(this.player.walkPhase) * 0.45;
@@ -2466,8 +2859,8 @@ window.Game = window.Game || {};
             this.wave++;
             this.wavePhase = 'prep';
             this.prepTimer = 40.0;
-            // Replenish some trees and rocks between waves
-            this.world.spawnResourceNodes(36, 22);
+            // Replenish abundant trees, rocks & ore veins between waves
+            this.world.spawnResourceNodes(62, 44);
             // Auto-save progress on every wave clear!
             this.saveGame(true);
             this.ui.pushNotice('進捗をオートセーブしました', 'info');
@@ -2484,9 +2877,21 @@ window.Game = window.Game || {};
         this.updateGuestZombies(dt);
       }
 
-      // 6) Update Loot Drops animation
-      for (const d of this.drops) {
+      // 6) Update Loot Drops animation & auto-despawn ANY uncollected drop after 60 seconds (1 minute)!
+      for (let i = this.drops.length - 1; i >= 0; i--) {
+        const d = this.drops[i];
         d.age += dt;
+        if (d.age >= 60.0) {
+          this.world.scene.remove(d.mesh);
+          this.drops.splice(i, 1);
+          continue;
+        }
+        // Subtle blink during the final 8 seconds (52s..60s) before despawning
+        if (d.age >= 52.0) {
+          d.mesh.visible = Math.sin(d.age * 18) > -0.25;
+        } else {
+          d.mesh.visible = true;
+        }
         d.mesh.userData.box.rotation.y += dt * 1.8;
         d.mesh.userData.box.position.y = 0.36 + Math.sin(d.age * 3.5) * 0.08;
         const pulse = 1 + Math.sin(d.age * 4) * 0.1;
@@ -2496,13 +2901,36 @@ window.Game = window.Game || {};
       // 7) Update Online Co-op Sync & Peer Interpolation
       this.net.update(dt);
 
-      // 8) Update World lighting, camera, VFX & Night Vision parameters
+      // 8) Update World lighting, camera (Top-Down or FPS), VFX & Night Vision parameters
+      const zoomFov =
+        activeSel && (activeSel.id === 'marksman' || activeSel.id === 'railgun')
+          ? 38
+          : activeSel && (activeSel.id === 'rifle' || activeSel.id === 'crossbow')
+            ? 48
+            : 55;
+      const reloadRatio =
+        this.player.reloadTimer > 0 && this.player.reloadMax > 0
+          ? 1 - this.player.reloadTimer / this.player.reloadMax
+          : 0;
       this.world.update(
         dt,
         { x: this.player.x, z: this.player.z },
-        this.player.yaw,
+        this.player.yaw + (this.viewMode === 'fps' ? (this.player.recoilKickYaw || 0) * 0.35 : 0),
         this.inv.hasHelmetLight(),
-        this.inv.hasWeaponLight()
+        this.inv.hasWeaponLight(),
+        {
+          isFps: this.viewMode === 'fps',
+          pitch: (this.player.pitch || 0) + (this.player.recoilPitch || 0),
+          isAiming: this.player.isAiming,
+          zoomFov,
+          recoilAmount: this.player.recoilAmount || 0,
+          swingTimer: this.player.swingTimer || 0,
+          reloadRatio,
+          walkPhase: this.player.walkPhase || 0,
+          moving: !!this.player.moving,
+          muzzleVisible: this.player.muzzleTimer > 0 && holdingGun,
+          hideHands: this.player.infected || this.player.deadRespawnTimer > 0 || !activeSel,
+        }
       );
 
       // 8.5) Hide zombies outside the player's field of view at night!
@@ -3252,6 +3680,7 @@ window.Game = window.Game || {};
     }
 
     triggerGameOver(reason) {
+      this.exitPointerLock();
       this.state = 'gameover';
       this.closeModal();
       this.ui.showGameOver(reason);

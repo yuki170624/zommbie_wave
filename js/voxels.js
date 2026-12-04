@@ -936,19 +936,62 @@ window.Game = window.Game || {};
     return g;
   }
 
-  // --- Harvestable Voxel Rock / Ore Node (Metallic glinting ore!) ---
-  function createRockMesh(hasOre) {
+  // --- Harvestable Voxel Rock / Distinct Ore Nodes (Stone, Iron, Sulfur/Gunpowder, Electronic Crystal!) ---
+  function createRockMesh(oreKind) {
     const g = new THREE.Group();
-    g.add(makeBox(1.85, 1.05, 1.75, 0x727b85, 0, 0.52, 0, true, { preset: 'stone' }));
-    g.add(makeBox(1.3, 0.7, 1.25, 0x8b959e, 0.15, 1.25, -0.1, true, { preset: 'stone' }));
-    g.add(makeBox(0.85, 0.55, 0.9, 0x5e666e, -0.55, 0.3, 0.45, true, { preset: 'stone' }));
-    if (hasOre) {
-      g.add(makeBox(0.32, 0.32, 0.32, 0xd8a050, 0.65, 0.95, 0.45, true, { preset: 'gold' }));
-      g.add(makeBox(0.28, 0.28, 0.28, 0xe6b868, -0.4, 1.15, 0.35, true, { preset: 'gold' }));
-      g.add(makeBox(0.26, 0.26, 0.26, 0x52f2b8, 0.2, 1.48, -0.2, true, {
-        preset: 'metal',
-        emissive: 0x26c48a,
-        emissiveIntensity: 1.5,
+    const kind =
+      oreKind === true ? 'iron' : typeof oreKind === 'string' ? oreKind : 'none';
+
+    const baseCol =
+      kind === 'sulfur' ? 0x4b4648 : kind === 'crystal' ? 0x434f57 : kind === 'iron' ? 0x626b75 : 0x727b85;
+    const topCol =
+      kind === 'sulfur' ? 0x5f5756 : kind === 'crystal' ? 0x55646e : kind === 'iron' ? 0x7a8591 : 0x8b959e;
+    const sideCol =
+      kind === 'sulfur' ? 0x3b3638 : kind === 'crystal' ? 0x37424a : 0x5e666e;
+
+    g.add(makeBox(1.85, 1.05, 1.75, baseCol, 0, 0.52, 0, true, { preset: 'stone' }));
+    g.add(makeBox(1.3, 0.7, 1.25, topCol, 0.15, 1.25, -0.1, true, { preset: 'stone' }));
+    g.add(makeBox(0.85, 0.55, 0.9, sideCol, -0.55, 0.3, 0.45, true, { preset: 'stone' }));
+
+    if (kind === 'iron') {
+      // Glinting metallic iron & copper-steel ore chunks!
+      g.add(makeBox(0.42, 0.38, 0.38, 0xc8d4e0, 0.68, 0.95, 0.45, true, { preset: 'metal' }));
+      g.add(makeBox(0.36, 0.34, 0.36, 0xd9a85c, -0.45, 1.18, 0.38, true, { preset: 'gold' }));
+      g.add(makeBox(0.32, 0.32, 0.32, 0xb8c8d8, 0.2, 1.56, -0.15, true, { preset: 'metal' }));
+      g.add(makeBox(0.28, 0.28, 0.28, 0xe0b668, -0.72, 0.62, -0.35, true, { preset: 'gold' }));
+    } else if (kind === 'sulfur') {
+      // Bright orange-amber volcanic sulfur / gunpowder crystals!
+      g.add(makeBox(0.34, 0.52, 0.34, 0xff8c2b, 0.58, 1.05, 0.42, true, {
+        preset: 'glow',
+        emissive: 0xd9561a,
+        emissiveIntensity: 1.05,
+      }));
+      g.add(makeBox(0.3, 0.46, 0.3, 0xffb838, -0.42, 1.22, 0.28, true, {
+        preset: 'glow',
+        emissive: 0xd97a1a,
+        emissiveIntensity: 0.95,
+      }));
+      g.add(makeBox(0.28, 0.55, 0.28, 0xe86425, 0.16, 1.66, -0.18, true, {
+        preset: 'glow',
+        emissive: 0xc94218,
+        emissiveIntensity: 1.1,
+      }));
+    } else if (kind === 'crystal') {
+      // Glowing emerald-cyan electronic crystal clusters!
+      g.add(makeBox(0.28, 0.68, 0.28, 0x4ef2b8, 0.2, 1.72, -0.16, false, {
+        preset: 'glow',
+        emissive: 0x22c88e,
+        emissiveIntensity: 1.45,
+      }));
+      g.add(makeBox(0.24, 0.52, 0.24, 0x5ce8ff, 0.62, 1.08, 0.38, false, {
+        preset: 'glow',
+        emissive: 0x28a8d8,
+        emissiveIntensity: 1.35,
+      }));
+      g.add(makeBox(0.24, 0.48, 0.24, 0x3ee0a2, -0.45, 1.18, 0.32, false, {
+        preset: 'glow',
+        emissive: 0x1fb880,
+        emissiveIntensity: 1.35,
       }));
     }
     return g;
@@ -1597,6 +1640,69 @@ window.Game = window.Game || {};
     return g;
   }
 
+  // --- First-Person (FPS) ViewModel Rig (Arms + Held Weapon + Muzzle Flash attached to Camera!) ---
+  function createFpsViewModel() {
+    const rig = new THREE.Group();
+    const swayGroup = new THREE.Group();
+    rig.add(swayGroup);
+
+    // Right forearm sleeve + hand gripping weapon
+    const sleeve = makeBox(0.11, 0.11, 0.36, 0x3d5c3a, 0.04, -0.08, 0.18, false, { preset: 'fabric' });
+    const hand = makeBox(0.095, 0.095, 0.12, 0xd8b48a, 0.02, -0.05, -0.02, false, { preset: 'skin' });
+    swayGroup.add(sleeve, hand);
+
+    // Weapon holder rotated 180 deg around Y so +Z gun barrels point toward camera -Z (forward)!
+    const weaponHolder = new THREE.Group();
+    weaponHolder.rotation.y = Math.PI;
+    weaponHolder.scale.set(0.68, 0.68, 0.68);
+    swayGroup.add(weaponHolder);
+
+    // FPS Muzzle Flash right in front of barrel
+    const muzzleFlash = new THREE.Group();
+    const flashCoreMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xffe484,
+      emissiveIntensity: 4.5,
+      roughness: 0.1,
+    });
+    const flashSpikeMat = new THREE.MeshStandardMaterial({
+      color: 0xffc855,
+      emissive: 0xff8c29,
+      emissiveIntensity: 3.6,
+      transparent: true,
+      opacity: 0.9,
+      roughness: 0.2,
+    });
+    muzzleFlash.add(new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.24), flashCoreMat));
+    muzzleFlash.add(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.06, 0.08), flashSpikeMat));
+    muzzleFlash.add(new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.36, 0.08), flashSpikeMat));
+    muzzleFlash.position.set(0, 0.06, -0.78);
+    muzzleFlash.visible = false;
+    swayGroup.add(muzzleFlash);
+
+    rig.visible = false;
+    rig.userData = {
+      swayGroup,
+      weaponHolder,
+      muzzleFlash,
+      sleeve,
+      hand,
+    };
+    return rig;
+  }
+
+  function updateFpsHeldMesh(fpsRig, itemInst) {
+    if (!fpsRig || !fpsRig.userData) return;
+    updatePlayerHeldMesh(fpsRig, itemInst);
+    // Disable shadow casting on close-up viewmodel so it never casts weird self-shadows
+    fpsRig.userData.weaponHolder.traverse((ch) => {
+      if (ch.isMesh) {
+        ch.castShadow = false;
+        ch.receiveShadow = false;
+      }
+    });
+  }
+
   G.Voxels = {
     getMat,
     makeBox,
@@ -1605,6 +1711,8 @@ window.Game = window.Game || {};
     createGroundMesh,
     createPlayerMesh,
     updatePlayerHeldMesh,
+    createFpsViewModel,
+    updateFpsHeldMesh,
     createZombieMesh,
     createTreeMesh,
     createRockMesh,

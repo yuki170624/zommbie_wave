@@ -17,16 +17,25 @@ window.Game = window.Game || {};
       this.scene.background = new THREE.Color(0x131d17);
       this.scene.fog = new THREE.Fog(0x131d17, 36, 78);
 
-      // High-angle top-down 3D camera (~58 deg downward angle)
+      // Camera (supports both Top-Down 42° tactical view & First-Person 72° FPS view!)
       this.camera = new THREE.PerspectiveCamera(
         42,
         window.innerWidth / window.innerHeight,
-        0.5,
-        140
+        0.1,
+        155
       );
+      this.camera.rotation.order = 'YXZ';
       this.camOffset = new THREE.Vector3(0, 22.5, 13.5);
       this.camera.position.copy(this.camOffset);
       this.camera.lookAt(0, 0, 0);
+      this.scene.add(this.camera);
+
+      this.viewMode = 'topdown'; // 'topdown' | 'fps'
+      this.adsBlend = 0;
+      this.fpsRig = G.Voxels.createFpsViewModel ? G.Voxels.createFpsViewModel() : null;
+      if (this.fpsRig) {
+        this.camera.add(this.fpsRig);
+      }
 
       this.renderer = new THREE.WebGLRenderer({
         canvas: canvas,
@@ -416,7 +425,22 @@ window.Game = window.Game || {};
     setHouseRoofHidden(hidden) {
       this.houseInside = !!hidden;
       if (!this.houseGroup) return;
-      this.houseGroup.userData.roofGroup.visible = !this.houseInside;
+      this.houseGroup.userData.roofGroup.visible = this.viewMode === 'fps' ? true : !this.houseInside;
+    }
+
+    setViewMode(mode) {
+      this.viewMode = mode === 'fps' ? 'fps' : 'topdown';
+      const isFps = this.viewMode === 'fps';
+      this.camera.fov = isFps ? 72 : 42;
+      this.camera.near = isFps ? 0.08 : 0.4;
+      this.camera.far = 155;
+      this.camera.updateProjectionMatrix();
+      if (this.fpsRig) {
+        this.fpsRig.visible = isFps;
+      }
+      if (this.houseGroup) {
+        this.houseGroup.userData.roofGroup.visible = isFps ? true : !this.houseInside;
+      }
     }
 
     isPlayerBehindHouse(playerPos) {
@@ -449,7 +473,8 @@ window.Game = window.Game || {};
     updateHouseTransparency(dt, playerPos) {
       if (!this.houseGroup) return;
       const ud = this.houseGroup.userData;
-      this.houseBehind = this.isPlayerBehindHouse(playerPos);
+      const isFps = this.viewMode === 'fps';
+      this.houseBehind = isFps ? false : this.isPlayerBehindHouse(playerPos);
 
       const targetFade = this.houseBehind ? 1.0 : 0.0;
       this.houseFade += (targetFade - this.houseFade) * Math.min(1, dt * 11);
@@ -461,8 +486,8 @@ window.Game = window.Game || {};
       const roofAlpha = 1.0 - fade * 0.89; // Fades to 0.11 so zombies & player behind house are crystal clear!
       const shellAlpha = 1.0 - fade * 0.76; // Fades to 0.24 while keeping silhouette readable!
 
-      // Roof visibility: hidden when inside, visible (and faded if behind) when outside
-      ud.roofGroup.visible = !this.houseInside;
+      // Roof visibility: in FPS keep roof solid; in Top-Down hide when inside, fade when behind
+      ud.roofGroup.visible = isFps ? true : !this.houseInside;
 
       const applyMatFade = (mats, alpha) => {
         if (!mats) return;
@@ -560,7 +585,7 @@ window.Game = window.Game || {};
     }
 
     spawnInitialResources() {
-      this.spawnResourceNodes(36, 22);
+      this.spawnResourceNodes(62, 44);
     }
 
     spawnResourceNodes(targetTrees, targetRocks) {
@@ -568,30 +593,30 @@ window.Game = window.Game || {};
       let currentRocks = this.resources.filter((r) => r.type === 'rock').length;
 
       const tryPlace = (type) => {
-        for (let attempt = 0; attempt < 40; attempt++) {
+        for (let attempt = 0; attempt < 48; attempt++) {
           const angle = Math.random() * Math.PI * 2;
-          const dist = 12.5 + Math.random() * (this.halfWorld - 15);
+          const dist = 11.5 + Math.random() * (this.halfWorld - 13.5);
           const x = Math.cos(angle) * dist;
           const z = Math.sin(angle) * dist;
-          if (Math.abs(x) < 3.4 || Math.abs(z) < 3.4) continue;
+          if (Math.abs(x) < 3.2 || Math.abs(z) < 3.2) continue;
 
           let blocked = false;
           for (const r of this.resources) {
-            if (Math.hypot(r.x - x, r.z - z) < 3.3) {
+            if (Math.hypot(r.x - x, r.z - z) < 2.75) {
               blocked = true;
               break;
             }
           }
           if (blocked) continue;
           for (const p of this.props) {
-            if (Math.hypot(p.x - x, p.z - z) < p.radius + 2.2) {
+            if (Math.hypot(p.x - x, p.z - z) < p.radius + 2.0) {
               blocked = true;
               break;
             }
           }
           if (blocked) continue;
           for (const s of this.structures) {
-            if (Math.hypot(s.x - x, s.z - z) < 2.6) {
+            if (Math.hypot(s.x - x, s.z - z) < 2.5) {
               blocked = true;
               break;
             }
@@ -615,19 +640,29 @@ window.Game = window.Game || {};
               shake: 0,
             });
           } else {
-            const hasOre = Math.random() < 0.42;
-            const mesh = G.Voxels.createRockMesh(hasOre);
+            const oRoll = Math.random();
+            const oreKind =
+              oRoll < 0.38
+                ? 'none'
+                : oRoll < 0.66
+                  ? 'iron'
+                  : oRoll < 0.84
+                    ? 'sulfur'
+                    : 'crystal';
+            const mesh = G.Voxels.createRockMesh(oreKind);
             mesh.position.set(x, 0, z);
             mesh.rotation.y = Math.random() * Math.PI * 2;
             this.scene.add(mesh);
+            const rockHp = oreKind === 'crystal' ? 68 : oreKind === 'none' ? 44 : 56;
             this.resources.push({
               type: 'rock',
-              hasOre,
+              oreKind,
+              hasOre: oreKind !== 'none',
               x,
               z,
               radius: 1.15,
-              hp: hasOre ? 55 : 45,
-              maxHp: hasOre ? 55 : 45,
+              hp: rockHp,
+              maxHp: rockHp,
               mesh,
               shake: 0,
             });
@@ -1389,6 +1424,12 @@ window.Game = window.Game || {};
 
     updateTitleAtmosphere(dt, nowMs) {
       this.lightTime += dt;
+      if (this.fpsRig) this.fpsRig.visible = false;
+      if (Math.abs(this.camera.fov - 42) > 0.05) {
+        this.camera.fov = 42;
+        this.camera.near = 0.4;
+        this.camera.updateProjectionMatrix();
+      }
       const t = nowMs * 0.00024;
       this.camera.position.set(Math.sin(t) * 5.2, 19.2, 11.8 + Math.cos(t) * 2.2);
       this.camera.lookAt(0, 0.7, 0);
@@ -1442,8 +1483,9 @@ window.Game = window.Game || {};
       }
     }
 
-    update(dt, playerPos, playerYaw, hasHelmetLight, hasWeaponLight) {
+    update(dt, playerPos, playerYaw, hasHelmetLight, hasWeaponLight, fpsState) {
       this.lightTime += dt;
+      const isFps = !!(fpsState && fpsState.isFps);
 
       // Smoothly transition Day <-> Night
       this.nightFactor += (this.targetNight - this.nightFactor) * Math.min(1, dt * 1.4);
@@ -1467,11 +1509,14 @@ window.Game = window.Game || {};
       // Gentle opposing rim/fill light
       this.fillLight.intensity = 0.16 - nf * 0.08;
 
-      const bgCol = new THREE.Color(0x121d14).lerp(new THREE.Color(0x05090d), nf);
+      // In FPS mode, horizon & sky are visible — render atmospheric day sky / deep night sky!
+      const daySky = isFps ? 0x5c8099 : 0x121d14;
+      const nightSky = isFps ? 0x060b14 : 0x05090d;
+      const bgCol = new THREE.Color(daySky).lerp(new THREE.Color(nightSky), nf);
       this.scene.background = bgCol;
       this.scene.fog.color.copy(bgCol);
-      this.scene.fog.near = 36 - nf * 10;
-      this.scene.fog.far = 78 - nf * 26;
+      this.scene.fog.near = isFps ? 26 - nf * 10 : 36 - nf * 10;
+      this.scene.fog.far = isFps ? 88 - nf * 38 : 78 - nf * 26;
 
       // Base spotlight poles & interior lamp (toned down for eye comfort)
       if (this.houseGroup) {
@@ -1497,13 +1542,7 @@ window.Game = window.Game || {};
         }
       }
 
-      // Camera smooth follow + Punchy Camera Shake on Gunshots & Explosions!
-      const targetCamX = playerPos.x + this.camOffset.x;
-      const targetCamY = this.camOffset.y;
-      const targetCamZ = playerPos.z + this.camOffset.z;
-      this.camera.position.x += (targetCamX - this.camera.position.x) * Math.min(1, dt * 8);
-      this.camera.position.y += (targetCamY - this.camera.position.y) * Math.min(1, dt * 8);
-      this.camera.position.z += (targetCamZ - this.camera.position.z) * Math.min(1, dt * 8);
+      // Camera update: First-Person (FPS) vs Top-Down Tactical!
       let shakeX = 0;
       let shakeZ = 0;
       if (this.cameraShake > 0.001) {
@@ -1512,10 +1551,90 @@ window.Game = window.Game || {};
         shakeX = (Math.random() - 0.5) * 2 * amp;
         shakeZ = (Math.random() - 0.5) * 2 * amp;
       }
-      const lookX = this.camera.position.x + shakeX;
-      const lookZ = this.camera.position.z - this.camOffset.z + shakeZ;
-      this.camera.lookAt(lookX, 0, lookZ);
-      this.focusTarget.set(playerPos.x, 0.85, playerPos.z);
+
+      if (isFps) {
+        const pitch = fpsState.pitch || 0;
+        const walkP = fpsState.walkPhase || 0;
+        const bobAmp = fpsState.moving ? (fpsState.isAiming ? 0.018 : 0.042) : 0;
+        const bobY = Math.sin(walkP * 2) * bobAmp;
+        const bobX = Math.cos(walkP) * bobAmp * 0.6;
+
+        this.camera.position.set(playerPos.x, 1.58 + bobY, playerPos.z);
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.y = playerYaw + Math.PI + shakeX * 0.04;
+        this.camera.rotation.x = Math.max(-1.28, Math.min(1.28, pitch + shakeZ * 0.04));
+        this.camera.rotation.z = shakeX * 0.025;
+
+        // Smooth ADS FOV zoom
+        const targetFov = fpsState.isAiming ? (fpsState.zoomFov || 50) : 72;
+        if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+          this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 14);
+          this.camera.updateProjectionMatrix();
+        }
+
+        // Update 3D FPS ViewModel (weapon sway, ADS center-sight lock, recoil kick, melee slash, muzzle flash)
+        if (this.fpsRig) {
+          this.fpsRig.visible = !fpsState.hideHands;
+          const targetAds = fpsState.isAiming ? 1.0 : 0.0;
+          this.adsBlend += (targetAds - this.adsBlend) * Math.min(1, dt * 15);
+          const ab = this.adsBlend;
+          const sg = this.fpsRig.userData.swayGroup;
+          const rc = fpsState.recoilAmount || 0;
+          const sw = fpsState.swingTimer || 0;
+          const rel = fpsState.reloadRatio || 0;
+
+          const hipX = 0.27 + bobX * 0.65;
+          const hipY = -0.25 + Math.abs(Math.sin(walkP)) * -bobAmp * 0.8;
+          const hipZ = -0.46;
+          const adsX = 0.0 + bobX * 0.15;
+          const adsY = -0.165;
+          const adsZ = -0.34;
+
+          const swingProg = sw > 0 ? Math.sin((sw / 0.22) * Math.PI) : 0;
+          const reloadDrop = rel > 0 ? Math.sin(rel * Math.PI) * 0.22 : 0;
+
+          sg.position.set(
+            hipX + (adsX - hipX) * ab - swingProg * 0.16,
+            hipY + (adsY - hipY) * ab - reloadDrop - swingProg * 0.06,
+            hipZ + (adsZ - hipZ) * ab + rc * 0.14 - swingProg * 0.18
+          );
+          sg.rotation.set(
+            rc * 0.26 - reloadDrop * 1.4 - swingProg * 0.65,
+            swingProg * 0.85,
+            -reloadDrop * 0.5 - swingProg * 0.45
+          );
+
+          const fmf = this.fpsRig.userData.muzzleFlash;
+          if (fmf) {
+            fmf.visible = !!fpsState.muzzleVisible;
+            if (fpsState.muzzleVisible) {
+              fmf.rotation.z = Math.random() * Math.PI;
+            }
+          }
+        }
+        this.focusTarget.set(
+          playerPos.x + Math.sin(playerYaw) * 8,
+          1.4,
+          playerPos.z + Math.cos(playerYaw) * 8
+        );
+      } else {
+        if (this.fpsRig) this.fpsRig.visible = false;
+        if (Math.abs(this.camera.fov - 42) > 0.05) {
+          this.camera.fov = 42;
+          this.camera.near = 0.4;
+          this.camera.updateProjectionMatrix();
+        }
+        const targetCamX = playerPos.x + this.camOffset.x;
+        const targetCamY = this.camOffset.y;
+        const targetCamZ = playerPos.z + this.camOffset.z;
+        this.camera.position.x += (targetCamX - this.camera.position.x) * Math.min(1, dt * 8);
+        this.camera.position.y += (targetCamY - this.camera.position.y) * Math.min(1, dt * 8);
+        this.camera.position.z += (targetCamZ - this.camera.position.z) * Math.min(1, dt * 8);
+        const lookX = this.camera.position.x + shakeX;
+        const lookZ = this.camera.position.z - this.camOffset.z + shakeZ;
+        this.camera.lookAt(lookX, 0, lookZ);
+        this.focusTarget.set(playerPos.x, 0.85, playerPos.z);
+      }
 
       // Update House See-Through when player walks behind house!
       this.updateHouseTransparency(dt, playerPos);
@@ -1564,10 +1683,15 @@ window.Game = window.Game || {};
       this.nightVision.cosHalf = Math.cos(visionHalfRad);
       this.nightVision.nearRadius = nearRadius;
 
-      this.playerSpotLight.position.set(playerPos.x + dirX * 0.35, 2.35, playerPos.z + dirZ * 0.35);
+      const spotPitchY = isFps ? Math.sin(fpsState.pitch || 0) * 11 : -2.15;
+      this.playerSpotLight.position.set(
+        playerPos.x + dirX * 0.35,
+        isFps ? 1.52 : 2.35,
+        playerPos.z + dirZ * 0.35
+      );
       this.playerSpotTarget.position.set(
         playerPos.x + dirX * 11,
-        0.2,
+        (isFps ? 1.52 : 2.35) + spotPitchY,
         playerPos.z + dirZ * 11
       );
       this.playerSpotLight.angle = Math.min(Math.PI / 2.6, visionHalfRad * 0.95);
