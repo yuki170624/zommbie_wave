@@ -1,8 +1,10 @@
 // ============================================================
 // VOXEL BARRACK DEFENSE - Online Co-op Network Manager
 // Supports:
-//  1) Serverless Room-Code Co-op via WebRTC P2P (PeerJS) - Host gets random code, friends enter code to join!
-//  2) Optional Dedicated WebSocket Server (server/server.js)
+//  1) Instant Same-Browser Multi-Tab Co-op via BroadcastChannel
+//  2) Firewall-Proof Internet Room-Code Co-op via WSS Relay (MQTT over WebSocket, TCP/TLS)
+//     - Zero WebRTC/NAT/UDP blocking! Works across any Wi-Fi, PC, browser, or mobile!
+//  3) Optional Dedicated WebSocket Server (server/server.js)
 // ============================================================
 window.Game = window.Game || {};
 
@@ -10,20 +12,14 @@ window.Game = window.Game || {};
   'use strict';
 
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  const PEER_PREFIX = 'vbd26-';
   const MAX_PLAYERS = 8;
+  const WSS_BROKERS = [
+    'wss://broker.emqx.io:8084/mqtt',
+    'wss://broker.hivemq.com:8884/mqtt',
+  ];
 
-  const PEER_CONFIG = {
-    debug: 0,
-    config: {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-        { urls: 'stun:stun3.l.google.com:19302' },
-      ],
-    },
-  };
+  const textEnc = new TextEncoder();
+  const textDec = new TextDecoder();
 
   function generateRoomCode(len) {
     let out = '';
@@ -36,25 +32,246 @@ window.Game = window.Game || {};
 
   function normalizeRoomCode(raw) {
     if (!raw) return '';
-    // Convert full-width alphanumeric to half-width, remove spaces/hyphens/labels, uppercase
     const half = String(raw).replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) =>
       String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
     );
     const cleaned = half.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-    // If user accidentally pasted e.g. "CODEK7M4P2", prefer trailing 6 chars when > 6
     return cleaned.length > 6 ? cleaned.slice(-6) : cleaned;
+  }
+
+  // ============================================================
+  // Lightweight Zero-Dependency MQTT v3.1.1 over WebSocket (WSS) Client
+  // Passes through strict school/office NATs & firewalls via TCP/TLS!
+  // ============================================================
+  class TinyMqttWss {
+    constructor(url, opts) {
+      this.url = url;
+      this.onConnect = opts.onConnect || (() => {});
+      this.onMessage = opts.onMessage || (() => {});
+      this.onClose = opts.onClose || (() => {});
+      this.onError = opts.onError || (() => {});
+
+      this.ws = null;
+      this.connected = false;
+      this.closed = false;
+      this.packetId = 1;
+      this.pingTimer = null;
+      this.rxBuf = new Uint8Array(0);
+      this.clientId = 'vbd26_' + Math.random().toString(36).slice(2, 12);
+
+      this.open();
+    }
+
+    static encodeRemLen(len) {
+      const out = [];
+      let n = len;
+      do {
+        let digit = n % 128;
+        n = Math.floor(n / 128);
+        if (n > 0) digit |= 0x80;
+        out.push(digit);
+      } while (n > 0);
+      return out;
+    }
+
+    static encodeUtf8Field(str) {
+      const bytes = textEnc.encode(str);
+      const out = new Uint8Array(2 + bytes.length);
+      out[0] = (bytes.length >> 8) & 0xff;
+      out[1] = bytes.length & 0xff;
+      out.set(bytes, 2);
+      return out;
+    }
+
+    static buildPacket(headerByte, chunks) {
+      let bodyLen = 0;
+      for (let i = 0; i < chunks.length; i++) bodyLen += chunks[i].length;
+      const rem = TinyMqttWss.encodeRemLen(bodyLen);
+      const buf = new Uint8Array(1 + rem.length + bodyLen);
+      buf[0] = headerByte;
+      for (let i = 0; i < rem.length; i++) buf[1 + i] = rem[i];
+      let off = 1 + rem.length;
+      for (let i = 0; i < chunks.length; i++) {
+        buf.set(chunks[i], off);
+        off += chunks[i].length;
+      }
+      return buf;
+    }
+
+    open() {
+      try {
+        this.ws = new WebSocket(this.url, ['mqtt']);
+        this.ws.binaryType = 'arraybuffer';
+      } catch (err) {
+        this.onError(err);
+        return;
+      }
+
+      this.ws.onopen = () => {
+        if (this.closed) return;
+        // MQTT v3.1.1 CONNECT (Clean Session, KeepAlive 40s)
+        const vh = new Uint8Array([
+          0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, // "MQTT"
+          0x04, // Level 4 (3.1.1)
+          0x02, // Clean session
+          0x00, 0x28, // KeepAlive 40s
+        ]);
+        const cid = TinyMqttWss.encodeUtf8Field(this.clientId);
+        const pkt = TinyMqttWss.buildPacket(0x10, [vh, cid]);
+        try {
+          this.ws.send(pkt);
+        } catch (err) {
+          this.onError(err);
+        }
+      };
+
+      this.ws.onmessage = (ev) => {
+        if (this.closed) return;
+        const incoming = new Uint8Array(ev.data);
+        const merged = new Uint8Array(this.rxBuf.length + incoming.length);
+        merged.set(this.rxBuf, 0);
+        merged.set(incoming, this.rxBuf.length);
+        this.rxBuf = merged;
+        this.parseBuffer();
+      };
+
+      this.ws.onerror = (err) => {
+        if (!this.closed) this.onError(err);
+      };
+
+      this.ws.onclose = () => {
+        this.stopPing();
+        const wasConnected = this.connected;
+        this.connected = false;
+        if (!this.closed) {
+          this.closed = true;
+          this.onClose(wasConnected);
+        }
+      };
+    }
+
+    parseBuffer() {
+      while (this.rxBuf.length >= 2) {
+        let mult = 1;
+        let remLen = 0;
+        let idx = 1;
+        let incomplete = false;
+        while (true) {
+          if (idx >= this.rxBuf.length) {
+            incomplete = true;
+            break;
+          }
+          const digit = this.rxBuf[idx++];
+          remLen += (digit & 0x7f) * mult;
+          if ((digit & 0x80) === 0) break;
+          mult *= 128;
+          if (mult > 128 * 128 * 128) {
+            this.rxBuf = new Uint8Array(0);
+            return;
+          }
+        }
+        if (incomplete || this.rxBuf.length < idx + remLen) break;
+
+        const firstByte = this.rxBuf[0];
+        const pktType = (firstByte >> 4) & 0x0f;
+        const body = this.rxBuf.subarray(idx, idx + remLen);
+        this.rxBuf = this.rxBuf.slice(idx + remLen);
+
+        if (pktType === 2) {
+          // CONNACK
+          if (body.length >= 2 && body[1] === 0) {
+            this.connected = true;
+            this.startPing();
+            this.onConnect();
+          } else {
+            this.onError(new Error('MQTT CONNACK rejected'));
+            this.close();
+          }
+        } else if (pktType === 3) {
+          // PUBLISH
+          const qos = (firstByte >> 1) & 0x03;
+          if (body.length >= 2) {
+            const topicLen = (body[0] << 8) | body[1];
+            let pOff = 2 + topicLen;
+            const topic = textDec.decode(body.subarray(2, pOff));
+            if (qos > 0) pOff += 2;
+            const payloadStr = textDec.decode(body.subarray(pOff));
+            this.onMessage(topic, payloadStr);
+          }
+        }
+      }
+    }
+
+    startPing() {
+      this.stopPing();
+      this.pingTimer = setInterval(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          try {
+            this.ws.send(new Uint8Array([0xc0, 0x00])); // PINGREQ
+          } catch {}
+        }
+      }, 18000);
+    }
+
+    stopPing() {
+      if (this.pingTimer) {
+        clearInterval(this.pingTimer);
+        this.pingTimer = null;
+      }
+    }
+
+    subscribe(topic) {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const pid = this.packetId++ & 0xffff;
+      if (this.packetId > 65000) this.packetId = 1;
+      const pidBuf = new Uint8Array([(pid >> 8) & 0xff, pid & 0xff]);
+      const topicField = TinyMqttWss.encodeUtf8Field(topic);
+      const qosBuf = new Uint8Array([0x00]);
+      const pkt = TinyMqttWss.buildPacket(0x82, [pidBuf, topicField, qosBuf]);
+      try {
+        this.ws.send(pkt);
+      } catch {}
+    }
+
+    publish(topic, payloadObj) {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      const topicField = TinyMqttWss.encodeUtf8Field(topic);
+      const payloadBytes = textEnc.encode(
+        typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj)
+      );
+      const pkt = TinyMqttWss.buildPacket(0x30, [topicField, payloadBytes]);
+      try {
+        this.ws.send(pkt);
+      } catch {}
+    }
+
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      this.stopPing();
+      this.connected = false;
+      if (this.ws) {
+        try {
+          if (this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(new Uint8Array([0xe0, 0x00])); // DISCONNECT
+          }
+          this.ws.close();
+        } catch {}
+        this.ws = null;
+      }
+    }
   }
 
   class NetManager {
     constructor(game) {
       this.game = game;
-      this.mode = null; // null | 'p2p' | 'bc' | 'ws'
+      this.mode = null; // null | 'wss' | 'bc' | 'ws'
       this.ws = null;
-      this.peer = null; // PeerJS instance
-      this.bc = null; // BroadcastChannel for instant same-browser multi-tab co-op!
+      this.mqtt = null; // TinyMqttWss instance for firewall-proof room-code co-op
+      this.bc = null; // BroadcastChannel for instant same-browser multi-tab co-op
+      this.wssGuests = new Map(); // host only: clientId -> { id, name, state, lastSeen, tempId }
       this.bcGuests = new Map(); // host only: clientId -> { id, name, state, lastSeen }
-      this.hostConns = new Map(); // host only: clientId -> { conn, id, name, state }
-      this.guestConn = null; // guest only: DataConnection to host
+      this.seenTempIds = new Set(); // prevent duplicate joins from hello retries
       this.helloRetryTimer = null;
       this.nextGuestSeq = 1;
 
@@ -67,9 +284,10 @@ window.Game = window.Game || {};
       this.roomCode = '';
       this.serverUrl = '';
       this.rooms = [];
-      this.peers = new Map(); // id -> { id, name, x, z, yaw, targetX, targetZ, targetYaw, mesh, labelEl, heldId, walkPhase }
+      this.peers = new Map();
       this.stateSendTimer = 0;
       this.snapshotSendTimer = 0;
+      this.guestSweepTimer = 0;
       window.addEventListener('beforeunload', () => this.disconnect());
     }
 
@@ -85,95 +303,215 @@ window.Game = window.Game || {};
       return this.roomCode || '';
     }
 
-    // ============================================================
-    // 1) Serverless Room-Code Co-op (WebRTC P2P via PeerJS)
-    // ============================================================
-    createRoomByCode(callsign, onStatus, onError, attempt, useSave) {
-      const tries = attempt || 0;
-      this.disconnect();
+    topicToHost(code) {
+      return `vbd26/room/${code}/to_host`;
+    }
 
-      if (typeof window.Peer !== 'function') {
-        if (onError) onError('オンライン通信ライブラリ(PeerJS)の読み込みに失敗しました');
-        return;
-      }
+    topicToGuests(code) {
+      return `vbd26/room/${code}/to_guests`;
+    }
+
+    // ============================================================
+    // 1) Room-Code Co-op (Firewall-Proof WSS Relay + BroadcastChannel)
+    // ============================================================
+    createRoomByCode(callsign, onStatus, onError, brokerIdx, useSave) {
+      const bIdx = brokerIdx || 0;
+      this.disconnect();
 
       const safeName = (callsign || '兵士').trim().slice(0, 14) || '兵士';
       const code = generateRoomCode(6);
-      const peerId = PEER_PREFIX + code;
+      const brokerUrl = WSS_BROKERS[bIdx] || WSS_BROKERS[0];
 
       if (onStatus) onStatus('部屋コードを発行中...');
 
       let settled = false;
-      const peer = new window.Peer(peerId, PEER_CONFIG);
-      this.peer = peer;
-
       const openTimeout = setTimeout(() => {
         if (!settled) {
           settled = true;
           this.disconnect();
-          if (onError) {
+          if (bIdx + 1 < WSS_BROKERS.length) {
+            this.createRoomByCode(callsign, onStatus, onError, bIdx + 1, useSave);
+          } else if (onError) {
             onError('部屋の作成がタイムアウトしました。ネット接続を確認してください');
           }
         }
-      }, 12000);
+      }, 9000);
 
-      peer.on('open', () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(openTimeout);
-
-        this.mode = 'p2p';
-        this.connected = true;
-        this.inRoom = true;
-        this.roomId = code;
-        this.roomCode = code;
-        this.roomName = code;
-        this.clientId = 'host';
-        this.hostId = 'host';
-        this.clearAllPeers();
-        this.startLocalChannelHost(code);
-
-        if (useSave && this.game.getSaveMeta && this.game.getSaveMeta()) {
-          this.game.loadSavedGame(safeName, true);
-        } else {
-          this.game.startGame(safeName, true);
-        }
-        if (this.game.ui) {
-          this.game.ui.pushNotice(`部屋を作成しました！コード: ${code}`, 'good');
-          this.game.ui.pushNotice('右上の部屋コードをクリックでコピーして友達に伝えてください', 'info');
-          this.game.ui.renderNetStatus();
-        }
-      });
-
-      peer.on('connection', (conn) => {
-        this.handleHostIncomingConn(conn);
-      });
-
-      peer.on('error', (err) => {
-        clearTimeout(openTimeout);
-        if (!settled) {
+      this.mqtt = new TinyMqttWss(brokerUrl, {
+        onConnect: () => {
+          if (settled) return;
           settled = true;
-          if (err && err.type === 'unavailable-id' && tries < 3) {
-            this.createRoomByCode(callsign, onStatus, onError, tries + 1, useSave);
+          clearTimeout(openTimeout);
+
+          this.mode = 'wss';
+          this.connected = true;
+          this.inRoom = true;
+          this.roomId = code;
+          this.roomCode = code;
+          this.roomName = code;
+          this.clientId = 'host';
+          this.hostId = 'host';
+          this.wssGuests.clear();
+          this.seenTempIds.clear();
+          this.clearAllPeers();
+
+          this.mqtt.subscribe(this.topicToHost(code));
+          this.startLocalChannelHost(code);
+
+          if (useSave && this.game.getSaveMeta && this.game.getSaveMeta()) {
+            this.game.loadSavedGame(safeName, true);
+          } else {
+            this.game.startGame(safeName, true);
+          }
+          if (this.game.ui) {
+            this.game.ui.pushNotice(`部屋を作成しました！コード: ${code}`, 'good');
+            this.game.ui.pushNotice('右上の部屋コードをクリックでコピーして友達に伝えてください', 'info');
+            this.game.ui.renderNetStatus();
+          }
+        },
+        onMessage: (topic, payloadStr) => {
+          if (topic !== this.topicToHost(code)) return;
+          let msg;
+          try {
+            msg = JSON.parse(payloadStr);
+          } catch {
             return;
           }
-          this.disconnect();
-          if (onError) {
-            onError('部屋の作成に失敗しました（ネットワーク接続を確認してください）');
+          this.handleHostWssMessage(msg);
+        },
+        onError: () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(openTimeout);
+            this.disconnect();
+            if (bIdx + 1 < WSS_BROKERS.length) {
+              this.createRoomByCode(callsign, onStatus, onError, bIdx + 1, useSave);
+            } else if (onError) {
+              onError('オンラインサーバーに接続できませんでした（ネット環境を確認してください）');
+            }
           }
-        } else if (this.game.ui) {
-          this.game.ui.pushNotice('通信エラーが発生しました', 'warn');
-        }
+        },
+        onClose: (wasConnected) => {
+          if (wasConnected && this.inRoom && this.game.ui) {
+            this.game.ui.pushNotice('オンライン接続が切断されました（ソロへ移行）', 'warn');
+            this.connected = false;
+            this.inRoom = false;
+            this.clearAllPeers();
+            this.game.ui.renderNetStatus();
+          }
+        },
       });
+    }
 
-      peer.on('disconnected', () => {
-        // Attempt gentle reconnect to signaling server so new friends can still join
-        if (this.peer && !this.peer.destroyed) {
-          try {
-            this.peer.reconnect();
-          } catch {}
+    handleHostWssMessage(msg) {
+      if (!msg || typeof msg !== 'object') return;
+      const code = this.roomCode;
+      if (!code || !this.mqtt) return;
+
+      if (msg.type === 'hello') {
+        const tempId = msg.tempId || '';
+        // If duplicate retry hello from already-admitted guest, resend joined safely
+        if (tempId && this.seenTempIds.has(tempId)) {
+          for (const entry of this.wssGuests.values()) {
+            if (entry.tempId === tempId) {
+              this.mqtt.publish(this.topicToGuests(code), {
+                type: 'joined',
+                tempId,
+                roomId: code,
+                roomName: code,
+                roomCode: code,
+                clientId: entry.id,
+                hostId: 'host',
+                peers: this.buildHostPeersList(entry.id),
+                initState: this.game.buildInitSyncData ? this.game.buildInitSyncData() : null,
+              });
+              return;
+            }
+          }
+          return;
         }
-      });
+
+        if (this.wssGuests.size + this.bcGuests.size + 1 >= MAX_PLAYERS) {
+          this.mqtt.publish(this.topicToGuests(code), {
+            type: 'error',
+            tempId,
+            message: '部屋が満員です（最大8人）',
+          });
+          return;
+        }
+
+        const guestId = 'g' + this.nextGuestSeq++;
+        const gName = String(msg.name || '兵士').trim().slice(0, 14) || '兵士';
+        if (tempId) this.seenTempIds.add(tempId);
+        this.wssGuests.set(guestId, {
+          id: guestId,
+          name: gName,
+          tempId,
+          state: null,
+          lastSeen: performance.now(),
+        });
+
+        const existingPeers = this.buildHostPeersList(guestId);
+        this.mqtt.publish(this.topicToGuests(code), {
+          type: 'joined',
+          tempId,
+          roomId: code,
+          roomName: code,
+          roomCode: code,
+          clientId: guestId,
+          hostId: 'host',
+          peers: existingPeers,
+          initState: this.game.buildInitSyncData ? this.game.buildInitSyncData() : null,
+        });
+        this.mqtt.publish(this.topicToGuests(code), {
+          type: 'world_snapshot',
+          targetId: guestId,
+          data: this.game.buildWorldSnapshot(),
+        });
+
+        this.upsertPeer(guestId, gName, null);
+        this.broadcastToGuests({ type: 'peer_joined', id: guestId, name: gName }, guestId);
+        if (this.game.ui) {
+          this.game.ui.pushNotice(`${gName} が部屋に参加した！`, 'good');
+          this.game.ui.renderNetStatus();
+        }
+        return;
+      }
+
+      const cid = msg.clientId;
+      if (!cid) return;
+      const entry = this.wssGuests.get(cid);
+      if (!entry) return;
+      entry.lastSeen = performance.now();
+
+      if (msg.type === 'player_state') {
+        entry.state = msg.state;
+        this.upsertPeer(cid, entry.name, msg.state);
+        this.broadcastToGuests(
+          { type: 'peer_state', id: cid, name: entry.name, state: msg.state },
+          cid
+        );
+        return;
+      }
+
+      if (msg.type === 'action') {
+        this.game.handleRemoteAction(cid, msg.action, msg.payload);
+        this.broadcastToGuests(
+          { type: 'action', from: cid, action: msg.action, payload: msg.payload },
+          cid
+        );
+        return;
+      }
+
+      if (msg.type === 'leave') {
+        this.wssGuests.delete(cid);
+        this.removePeer(cid);
+        this.broadcastToGuests({ type: 'peer_left', id: cid, name: entry.name });
+        if (this.game.ui) {
+          this.game.ui.pushNotice(`${entry.name} が離脱した`, 'warn');
+          this.game.ui.renderNetStatus();
+        }
+      }
     }
 
     buildHostPeersList(excludeId) {
@@ -201,7 +539,7 @@ window.Game = window.Game || {};
           },
         },
       ];
-      for (const [cid, entry] of this.hostConns.entries()) {
+      for (const [cid, entry] of this.wssGuests.entries()) {
         if (cid !== excludeId) {
           existingPeers.push({ id: cid, name: entry.name, state: entry.state });
         }
@@ -226,7 +564,7 @@ window.Game = window.Game || {};
         const msg = ev.data;
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'bc_hello') {
-          if (this.hostConns.size + this.bcGuests.size + 1 >= MAX_PLAYERS) {
+          if (this.wssGuests.size + this.bcGuests.size + 1 >= MAX_PLAYERS) {
             bc.postMessage({ type: 'bc_error', tempId: msg.tempId, message: '部屋が満員です（最大8人）' });
             return;
           }
@@ -296,112 +634,11 @@ window.Game = window.Game || {};
       };
     }
 
-    handleHostIncomingConn(conn) {
-      if (!conn) return;
-      let guestId = null;
-
-      conn.on('open', () => {
-        try {
-          conn.send({ type: 'host_ready' });
-        } catch {}
-      });
-
-      conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-
-        if (msg.type === 'hello') {
-          // Ignore duplicate hello retries once guest is already registered!
-          if (guestId) return;
-          if (this.hostConns.size + this.bcGuests.size + 1 >= MAX_PLAYERS) {
-            try {
-              conn.send({ type: 'error', message: '部屋が満員です（最大8人）' });
-              setTimeout(() => conn.close(), 200);
-            } catch {}
-            return;
-          }
-
-          guestId = 'g' + this.nextGuestSeq++;
-          const gName = String(msg.name || '兵士').trim().slice(0, 14) || '兵士';
-          this.hostConns.set(guestId, { conn, id: guestId, name: gName, state: null });
-
-          const existingPeers = this.buildHostPeersList(guestId);
-
-          // Send welcome/joined + initial world structures & chest sync to new guest
-          try {
-            conn.send({
-              type: 'joined',
-              roomId: this.roomCode,
-              roomName: this.roomCode,
-              roomCode: this.roomCode,
-              clientId: guestId,
-              hostId: 'host',
-              peers: existingPeers,
-              initState: this.game.buildInitSyncData ? this.game.buildInitSyncData() : null,
-            });
-            conn.send({
-              type: 'world_snapshot',
-              data: this.game.buildWorldSnapshot(),
-            });
-          } catch {}
-
-          // Spawn ally on host screen & notify other guests
-          this.upsertPeer(guestId, gName, null);
-          this.broadcastToGuests({ type: 'peer_joined', id: guestId, name: gName }, guestId);
-          if (this.game.ui) {
-            this.game.ui.pushNotice(`${gName} が部屋に参加した！`, 'good');
-            this.game.ui.renderNetStatus();
-          }
-          return;
-        }
-
-        if (!guestId) return;
-
-        if (msg.type === 'player_state') {
-          const entry = this.hostConns.get(guestId);
-          if (entry) entry.state = msg.state;
-          const gName = entry ? entry.name : '味方';
-          this.upsertPeer(guestId, gName, msg.state);
-          this.broadcastToGuests(
-            { type: 'peer_state', id: guestId, name: gName, state: msg.state },
-            guestId
-          );
-          return;
-        }
-
-        if (msg.type === 'action') {
-          this.game.handleRemoteAction(guestId, msg.action, msg.payload);
-          this.broadcastToGuests(
-            { type: 'action', from: guestId, action: msg.action, payload: msg.payload },
-            guestId
-          );
-        }
-      });
-
-      const onDrop = () => {
-        if (!guestId) return;
-        const entry = this.hostConns.get(guestId);
-        if (!entry) return;
-        this.hostConns.delete(guestId);
-        this.removePeer(guestId);
-        this.broadcastToGuests({ type: 'peer_left', id: guestId, name: entry.name });
-        if (this.game.ui) {
-          this.game.ui.pushNotice(`${entry.name} が離脱した`, 'warn');
-          this.game.ui.renderNetStatus();
-        }
-      };
-
-      conn.on('close', onDrop);
-      conn.on('error', onDrop);
-    }
-
     broadcastToGuests(obj, excludeId) {
-      for (const [cid, entry] of this.hostConns.entries()) {
-        if (excludeId && cid === excludeId) continue;
-        if (entry.conn && entry.conn.open) {
-          try {
-            entry.conn.send(obj);
-          } catch {}
-        }
+      if (this.mqtt && this.mqtt.connected && this.isHost() && this.roomCode) {
+        const packet = Object.assign({}, obj);
+        if (excludeId) packet.excludeId = excludeId;
+        this.mqtt.publish(this.topicToGuests(this.roomCode), packet);
       }
       if (this.bc && this.isHost()) {
         try {
@@ -422,8 +659,10 @@ window.Game = window.Game || {};
       const safeName = (callsign || '兵士').trim().slice(0, 14) || '兵士';
       if (onStatus) onStatus(`部屋「${code}」を探しています...`);
 
-      // Step 1) Instant same-browser BroadcastChannel probe (0.05s join even if host tab is in background!)
-      if (typeof BroadcastChannel === 'function') {
+      const forceWss = typeof location !== 'undefined' && location.search.indexOf('force_wss=1') !== -1;
+
+      // Step 1) Instant same-browser BroadcastChannel probe (skipped if ?force_wss=1)
+      if (!forceWss && typeof BroadcastChannel === 'function') {
         const tempId = 't' + Math.random().toString(36).slice(2, 10);
         const bc = new BroadcastChannel('vbd26-room-' + code);
         let bcSettled = false;
@@ -432,8 +671,8 @@ window.Game = window.Game || {};
           if (bcSettled) return;
           bcSettled = true;
           try { bc.close(); } catch {}
-          this.joinRoomViaPeerJS(code, safeName, onStatus, onError);
-        }, 380);
+          this.joinRoomViaWss(code, safeName, onStatus, onError, 0);
+        }, 320);
 
         bc.onmessage = (ev) => {
           const msg = ev.data;
@@ -496,21 +735,17 @@ window.Game = window.Game || {};
         }
       }
 
-      this.joinRoomViaPeerJS(code, safeName, onStatus, onError);
+      this.joinRoomViaWss(code, safeName, onStatus, onError, 0);
     }
 
-    joinRoomViaPeerJS(code, safeName, onStatus, onError) {
-      if (typeof window.Peer !== 'function') {
-        if (onError) onError('オンライン通信ライブラリ(PeerJS)の読み込みに失敗しました');
-        return;
-      }
+    joinRoomViaWss(code, safeName, onStatus, onError, brokerIdx) {
+      const bIdx = brokerIdx || 0;
+      const brokerUrl = WSS_BROKERS[bIdx] || WSS_BROKERS[0];
+      const tempId = 't' + Math.random().toString(36).slice(2, 10);
 
       if (onStatus) onStatus(`部屋「${code}」へ接続中...`);
 
       let settled = false;
-      const peer = new window.Peer(undefined, PEER_CONFIG);
-      this.peer = peer;
-
       const clearTimers = () => {
         clearTimeout(joinTimeout);
         if (this.helloRetryTimer) {
@@ -525,51 +760,47 @@ window.Game = window.Game || {};
           clearTimers();
           this.disconnect();
           if (onError) {
-            onError(`部屋「${code}」に接続できませんでした。コードやホストの状態を確認してください`);
+            onError(`部屋コード「${code}」のホストが見つかりません。コードやホストの状態を確認してください`);
           }
         }
-      }, 18000);
+      }, 10000);
 
-      peer.on('open', () => {
-        if (settled) return;
-        if (onStatus) onStatus(`ホスト「${code}」へデータ接続中...`);
-        const conn = peer.connect(PEER_PREFIX + code, { reliable: true });
-        this.guestConn = conn;
-
-        const sendHello = () => {
-          if (settled || !conn || !conn.open) return;
-          try {
-            conn.send({ type: 'hello', name: safeName });
-          } catch {}
-        };
-
-        conn.on('open', () => {
+      const mqtt = new TinyMqttWss(brokerUrl, {
+        onConnect: () => {
           if (settled) return;
-          if (onStatus) onStatus(`部屋「${code}」へ入室処理中...`);
-          sendHello();
+          if (onStatus) onStatus(`部屋「${code}」へ入室リクエスト送信中...`);
+          mqtt.subscribe(this.topicToGuests(code));
+          const sendHello = () => {
+            if (settled || !mqtt.connected) return;
+            mqtt.publish(this.topicToHost(code), { type: 'hello', tempId, name: safeName });
+          };
+          // Slight delay after SUBSCRIBE so broker registers subscription before host replies
+          setTimeout(sendHello, 160);
           if (this.helloRetryTimer) clearInterval(this.helloRetryTimer);
-          this.helloRetryTimer = setInterval(sendHello, 700);
-        });
-
-        conn.on('data', (msg) => {
+          this.helloRetryTimer = setInterval(sendHello, 850);
+        },
+        onMessage: (topic, payloadStr) => {
+          if (topic !== this.topicToGuests(code)) return;
+          let msg;
+          try {
+            msg = JSON.parse(payloadStr);
+          } catch {
+            return;
+          }
           if (!msg || typeof msg !== 'object') return;
-          if (msg.type === 'host_ready') {
-            sendHello();
-            return;
-          }
-          if (msg.type === 'error') {
-            if (!settled) {
-              settled = true;
-              clearTimers();
-              this.disconnect();
-              if (onError) onError(msg.message || '部屋に参加できませんでした');
-            }
-            return;
-          }
-          if (msg.type === 'joined') {
+
+          if (!settled && msg.type === 'error' && msg.tempId === tempId) {
             settled = true;
             clearTimers();
-            this.mode = 'p2p';
+            this.disconnect();
+            if (onError) onError(msg.message || '部屋に参加できませんでした');
+            return;
+          }
+
+          if (!settled && msg.type === 'joined' && msg.tempId === tempId) {
+            settled = true;
+            clearTimers();
+            this.mode = 'wss';
             this.connected = true;
             this.inRoom = true;
             this.roomId = msg.roomId || code;
@@ -593,48 +824,44 @@ window.Game = window.Game || {};
             return;
           }
 
-          // Standard gameplay sync messages from host
-          this.handleMessage(msg, null, onError);
-        });
+          if (!this.inRoom || this.mode !== 'wss') return;
+          if (msg.excludeId && msg.excludeId === this.clientId) return;
+          if (msg.targetId && msg.targetId !== this.clientId) return;
+          if (msg.type === 'joined') return; // Ignore other guests' joined packets
 
-        conn.on('close', () => {
+          if (msg.type === 'host_closed') {
+            const wasInRoom = this.inRoom;
+            this.disconnect();
+            if (wasInRoom && this.game.ui) {
+              this.game.ui.pushNotice('ホストが部屋を閉じました（ソロへ移行）', 'warn');
+              this.game.ui.renderNetStatus();
+            }
+            return;
+          }
+
+          this.handleMessage(msg, null, onError);
+        },
+        onError: () => {
           if (!settled) {
             settled = true;
             clearTimers();
             this.disconnect();
-            if (onError) onError(`部屋「${code}」が見つからないか、閉じられています`);
-            return;
+            if (bIdx + 1 < WSS_BROKERS.length) {
+              this.joinRoomViaWss(code, safeName, onStatus, onError, bIdx + 1);
+            } else if (onError) {
+              onError('オンラインサーバーに接続できませんでした（ネット環境を確認してください）');
+            }
           }
-          const wasInRoom = this.inRoom;
-          this.disconnect();
-          if (wasInRoom && this.game.ui) {
+        },
+        onClose: (wasConnected) => {
+          if (wasConnected && this.inRoom && this.game.ui) {
+            this.disconnect();
             this.game.ui.pushNotice('ホストとの接続が切れました（ソロへ移行）', 'warn');
             this.game.ui.renderNetStatus();
           }
-        });
-
-        conn.on('error', () => {
-          if (!settled) {
-            settled = true;
-            clearTimers();
-            this.disconnect();
-            if (onError) onError(`部屋「${code}」への接続に失敗しました`);
-          }
-        });
+        },
       });
-
-      peer.on('error', (err) => {
-        if (!settled) {
-          settled = true;
-          clearTimers();
-          this.disconnect();
-          if (err && err.type === 'peer-unavailable') {
-            if (onError) onError(`部屋コード「${code}」が見つかりません。コードを確認してください`);
-          } else if (onError) {
-            onError('オンライン接続に失敗しました（ネット環境を確認してください）');
-          }
-        }
-      });
+      this.mqtt = mqtt;
     }
 
     // ============================================================
@@ -654,7 +881,7 @@ window.Game = window.Game || {};
 
       try {
         this.ws = new WebSocket(cleanUrl);
-      } catch (err) {
+      } catch {
         if (onError) onError('無効なWebSocket URLです');
         return;
       }
@@ -700,6 +927,25 @@ window.Game = window.Game || {};
         clearInterval(this.helloRetryTimer);
         this.helloRetryTimer = null;
       }
+      if (this.mqtt) {
+        try {
+          if (this.mqtt.connected && this.roomCode) {
+            if (this.isHost() && this.inRoom) {
+              this.mqtt.publish(this.topicToGuests(this.roomCode), { type: 'host_closed' });
+            } else if (this.clientId && this.inRoom) {
+              this.mqtt.publish(this.topicToHost(this.roomCode), {
+                type: 'leave',
+                clientId: this.clientId,
+              });
+            }
+          }
+          this.mqtt.close();
+        } catch {}
+        this.mqtt = null;
+      }
+      this.wssGuests.clear();
+      this.seenTempIds.clear();
+
       if (this.bc) {
         try {
           if (this.mode === 'bc' && this.clientId) {
@@ -712,30 +958,14 @@ window.Game = window.Game || {};
         this.bc = null;
       }
       this.bcGuests.clear();
+
       if (this.ws) {
         try {
           this.ws.close();
         } catch {}
         this.ws = null;
       }
-      if (this.guestConn) {
-        try {
-          this.guestConn.close();
-        } catch {}
-        this.guestConn = null;
-      }
-      for (const entry of this.hostConns.values()) {
-        try {
-          entry.conn.close();
-        } catch {}
-      }
-      this.hostConns.clear();
-      if (this.peer) {
-        try {
-          this.peer.destroy();
-        } catch {}
-        this.peer = null;
-      }
+
       this.mode = null;
       this.connected = false;
       this.inRoom = false;
@@ -770,7 +1000,7 @@ window.Game = window.Game || {};
         return;
       }
 
-      if (this.mode === 'p2p') {
+      if (this.mode === 'wss' && this.mqtt && this.mqtt.connected && this.roomCode) {
         if (this.isHost()) {
           if (obj.type === 'player_state') {
             this.broadcastToGuests({
@@ -789,10 +1019,9 @@ window.Game = window.Game || {};
           } else {
             this.broadcastToGuests(obj);
           }
-        } else if (this.guestConn && this.guestConn.open) {
-          try {
-            this.guestConn.send(obj);
-          } catch {}
+        } else {
+          const out = Object.assign({ clientId: this.clientId }, obj);
+          this.mqtt.publish(this.topicToHost(this.roomCode), out);
         }
       }
     }
@@ -991,11 +1220,11 @@ window.Game = window.Game || {};
       const online = this.isOnline();
       if (!online && this.peers.size === 0) return;
 
-      // 1) Send own player state at ~20Hz
+      // 1) Send own player state (~12Hz for WSS, ~20Hz for BC/WS)
       if (online) {
         this.stateSendTimer -= dt;
         if (this.stateSendTimer <= 0) {
-          this.stateSendTimer = 0.05;
+          this.stateSendTimer = this.mode === 'wss' ? 0.085 : 0.05;
           const p = this.game.player;
           const sel = this.game.inv.getSelectedItem();
           this.send({
@@ -1019,15 +1248,32 @@ window.Game = window.Game || {};
           });
         }
 
-        // 2) Host sends authoritative world snapshot at ~12Hz
+        // 2) Host sends authoritative world snapshot (~10Hz) & sweeps timed-out guests
         if (this.isHost()) {
           this.snapshotSendTimer -= dt;
           if (this.snapshotSendTimer <= 0) {
-            this.snapshotSendTimer = 0.085;
+            this.snapshotSendTimer = this.mode === 'wss' ? 0.11 : 0.085;
             this.send({
               type: 'world_snapshot',
               data: this.game.buildWorldSnapshot(),
             });
+          }
+
+          this.guestSweepTimer -= dt;
+          if (this.guestSweepTimer <= 0) {
+            this.guestSweepTimer = 3.0;
+            const now = performance.now();
+            for (const [cid, entry] of this.wssGuests.entries()) {
+              if (now - entry.lastSeen > 15000) {
+                this.wssGuests.delete(cid);
+                this.removePeer(cid);
+                this.broadcastToGuests({ type: 'peer_left', id: cid, name: entry.name });
+                if (this.game.ui) {
+                  this.game.ui.pushNotice(`${entry.name} の接続が切れました`, 'warn');
+                  this.game.ui.renderNetStatus();
+                }
+              }
+            }
           }
         }
       }
