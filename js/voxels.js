@@ -461,7 +461,7 @@ window.Game = window.Game || {};
       shader.uniforms.tDirtNorm = { value: dirtNormTex };
       shader.uniforms.tGrassCol = { value: grassColTex };
       shader.uniforms.tGrassNorm = { value: grassNormTex };
-      shader.uniforms.uTileRepeat = { value: 26.0 };
+      shader.uniforms.uTileRepeat = { value: Math.max(26.0, worldSize * 0.24) };
 
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <common>',
@@ -786,7 +786,13 @@ window.Game = window.Game || {};
         g.add(makeBox(0.13, 0.36, 0.16, 0xe0a542, 0, -0.16, 0.32, true, { preset: 'gold' }));
       }
       if (att.muzzle) {
-        g.add(makeBox(0.13, 0.13, 0.28, 0xc96248, 0, 0.07, 0.88, true, { preset: 'metal' }));
+        if (att.muzzle === 'att_suppressor') {
+          // Matte tactical suppressor cylinder/box
+          g.add(makeBox(0.11, 0.11, 0.44, 0x262d34, 0, 0.07, 0.96, true, { preset: 'darkMetal' }));
+          g.add(makeBox(0.12, 0.03, 0.14, 0x45e675, 0, 0.12, 0.92, false, { preset: 'glow', emissive: 0x35d665, emissiveIntensity: 1.4 }));
+        } else {
+          g.add(makeBox(0.13, 0.13, 0.28, 0xc96248, 0, 0.07, 0.88, true, { preset: 'metal' }));
+        }
       }
       // High-level weapon visual evolution (Lv.20+ gold rail, Lv.50+ cyan plasma core, Lv.80+ legendary trim)
       const upLv = itemInst.upgradeLv || 1;
@@ -1654,6 +1660,40 @@ window.Game = window.Game || {};
     benchGroup.add(benchMarker);
     root.add(benchGroup);
 
+    // Interior Bath / Tub (North-Center: washes off player scent so zombies can't smell you!)
+    const bathPos = new THREE.Vector3(0, 0, -hd + 1.35);
+    const bathGroup = new THREE.Group();
+    bathGroup.position.copy(bathPos);
+    const tubWallCol = tier >= 4 ? 0xdce4ed : 0x7b5839;
+    const tubPreset = tier >= 4 ? 'stone' : 'wood';
+    // Outer tub walls (hollow box rim)
+    bathGroup.add(makeBox(1.85, 0.72, 0.16, tubWallCol, 0, 0.44, -0.48, true, { preset: tubPreset }));
+    bathGroup.add(makeBox(1.85, 0.72, 0.16, tubWallCol, 0, 0.44, 0.48, true, { preset: tubPreset }));
+    bathGroup.add(makeBox(0.16, 0.72, 1.12, tubWallCol, -0.85, 0.44, 0, true, { preset: tubPreset }));
+    bathGroup.add(makeBox(0.16, 0.72, 1.12, tubWallCol, 0.85, 0.44, 0, true, { preset: tubPreset }));
+    // Warm sparkling bath water surface
+    bathGroup.add(makeBox(1.56, 0.12, 0.82, 0x4cc9ff, 0, 0.68, 0, false, {
+      preset: 'glow',
+      emissive: 0x2ba8e0,
+      emissiveIntensity: 0.95,
+    }));
+    // Metallic faucet on back rim
+    bathGroup.add(makeBox(0.14, 0.34, 0.14, 0xc8d4e0, 0, 0.92, -0.48, false, { preset: 'metal' }));
+    bathGroup.add(makeBox(0.14, 0.1, 0.28, 0xc8d4e0, 0, 1.04, -0.36, false, { preset: 'metal' }));
+    // Floor highlight marker for bath
+    const bathMarkerMat = new THREE.MeshStandardMaterial({
+      color: 0x5cd8ff,
+      emissive: 0x35b6eb,
+      emissiveIntensity: 0.85,
+      transparent: true,
+      opacity: 0.48,
+      roughness: 0.3,
+    });
+    const bathMarker = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.03, 1.35), bathMarkerMat);
+    bathMarker.position.set(0, 0.18, 0.14);
+    bathGroup.add(bathMarker);
+    root.add(bathGroup);
+
     // Interior warm light (animated flicker in WorldManager)
     const interiorLight = new THREE.PointLight(0xffd28a, 1.2, W + 5, 1.5);
     interiorLight.position.set(0, H - 0.35, 0);
@@ -1825,8 +1865,10 @@ window.Game = window.Game || {};
       interiorLight,
       chestPos,
       benchPos,
+      bathPos,
       chestMarkerMat,
       benchMarkerMat,
+      bathMarkerMat,
       flagMesh,
       width: W,
       depth: D,
@@ -1941,7 +1983,287 @@ window.Game = window.Game || {};
       }));
       g.add(head);
       g.userData.turretHead = head;
+    } else if (type === 'watchtower') {
+      // ★ Two-Story Defensive Watchtower / Bunker!
+      // 1F (y=0..3.0): Enclosed bunker with firing windows on all 4 sides + south doorway (player shoots out safely!)
+      // Stairs on East interior (+X: 1.1..2.1, Z: +1.8 -> -1.8) leading up to 2F (y=3.0)
+      // 2F (y=3.0): Elevated battlements deck for 360° high-ground sniping!
+      const W = 4.6;
+      const hw = W / 2;
+      const wallT = 0.36;
+      const f2Y = 3.0;
+
+      // Ground concrete slab
+      g.add(makeBox(W + 0.2, 0.14, W + 0.2, 0x5c636b, 0, 0.07, 0, false, { preset: 'stone' }));
+
+      // 4 sturdy corner pillars up to 2F deck
+      [[-hw + 0.22, -hw + 0.22], [hw - 0.22, -hw + 0.22], [-hw + 0.22, hw - 0.22], [hw - 0.22, hw - 0.22]].forEach(([px, pz]) => {
+        g.add(makeBox(0.46, f2Y, 0.46, 0x616a73, px, f2Y / 2, pz, true, { preset: 'stone' }));
+      });
+
+      // 1F Windowed Bunker Walls (Lower parapet y=0..1.05 + Upper beam y=2.15..3.0 -> wide 1.1m firing window!)
+      // North wall (with window)
+      g.add(makeBox(W - 0.4, 1.05, wallT, 0x7b654d, 0, 0.525, -hw + wallT / 2, true, { preset: 'wood' }));
+      g.add(makeBox(W - 0.4, 0.85, wallT, 0x6b5842, 0, 2.575, -hw + wallT / 2, true, { preset: 'wood' }));
+      g.add(makeBox(W - 0.6, 0.1, wallT + 0.08, 0x454e57, 0, 1.08, -hw + wallT / 2, false, { preset: 'metal' }));
+      // West wall (with window)
+      g.add(makeBox(wallT, 1.05, W - 0.4, 0x7b654d, -hw + wallT / 2, 0.525, 0, true, { preset: 'wood' }));
+      g.add(makeBox(wallT, 0.85, W - 0.4, 0x6b5842, -hw + wallT / 2, 2.575, 0, true, { preset: 'wood' }));
+      g.add(makeBox(wallT + 0.08, 0.1, W - 0.6, 0x454e57, -hw + wallT / 2, 1.08, 0, false, { preset: 'metal' }));
+      // East wall (with window)
+      g.add(makeBox(wallT, 1.05, W - 0.4, 0x7b654d, hw - wallT / 2, 0.525, 0, true, { preset: 'wood' }));
+      g.add(makeBox(wallT, 0.85, W - 0.4, 0x6b5842, hw - wallT / 2, 2.575, 0, true, { preset: 'wood' }));
+      g.add(makeBox(wallT + 0.08, 0.1, W - 0.6, 0x454e57, hw - wallT / 2, 1.08, 0, false, { preset: 'metal' }));
+      // South wall (central 1.6m doorway open for player!)
+      g.add(makeBox(1.3, 1.05, wallT, 0x7b654d, -hw + 0.8, 0.525, hw - wallT / 2, true, { preset: 'wood' }));
+      g.add(makeBox(1.3, 1.05, wallT, 0x7b654d, hw - 0.8, 0.525, hw - wallT / 2, true, { preset: 'wood' }));
+      g.add(makeBox(W - 0.4, 0.85, wallT, 0x6b5842, 0, 2.575, hw - wallT / 2, true, { preset: 'wood' }));
+      // Green welcome threshold pad at south entrance
+      g.add(makeBox(1.6, 0.05, 0.8, 0x4d7343, 0, 0.16, hw + 0.3, false, { preset: 'fabric' }));
+
+      // Stairs along East inner side (x = 1.45, z from +1.65 to -1.75, rising y = 0.2 -> 3.0)
+      const stairSteps = 8;
+      for (let i = 0; i < stairSteps; i++) {
+        const frac = (i + 0.5) / stairSteps;
+        const sy = frac * f2Y;
+        const sz = 1.65 - frac * 3.3;
+        g.add(makeBox(1.05, 0.18, 0.44, 0x9c7348, 1.42, sy, sz, true, { preset: 'wood' }));
+      }
+      // Stair railing
+      g.add(makeBox(0.08, 0.14, 3.6, 0x5c6670, 0.9, f2Y * 0.52, -0.05, false, { preset: 'metal' }));
+
+      // 2F Deck + Battlements (grouped so top-down view can fade/hide 2F when player is inside 1F!)
+      const floor2Group = new THREE.Group();
+      // Left 2F floor plate (solid) + Right stair landing
+      floor2Group.add(makeBox(3.15, 0.24, W + 0.2, 0x876a4b, -0.78, f2Y, 0, true, { preset: 'wood' }));
+      floor2Group.add(makeBox(1.65, 0.24, 1.15, 0x876a4b, 1.55, f2Y, -1.82, true, { preset: 'wood' }));
+      // 2F Protective Battlement Parapets (y = 3.0..3.95, low enough to shoot over!)
+      const pH = 0.88;
+      const pY = f2Y + pH / 2 + 0.1;
+      floor2Group.add(makeBox(W + 0.2, pH, 0.28, 0x737d87, 0, pY, -hw, true, { preset: 'stone' }));
+      floor2Group.add(makeBox(W + 0.2, pH, 0.28, 0x737d87, 0, pY, hw, true, { preset: 'stone' }));
+      floor2Group.add(makeBox(0.28, pH, W + 0.2, 0x737d87, -hw, pY, 0, true, { preset: 'stone' }));
+      floor2Group.add(makeBox(0.28, pH, W + 0.2, 0x737d87, hw, pY, 0, true, { preset: 'stone' }));
+      // Corner merlons & lantern on 2F
+      [[-hw, -hw], [hw, -hw], [-hw, hw], [hw, hw]].forEach(([cx, cz]) => {
+        floor2Group.add(makeBox(0.54, 0.36, 0.54, 0x9aa5b0, cx, f2Y + pH + 0.26, cz, true, { preset: 'stone' }));
+      });
+      floor2Group.add(makeBox(0.24, 0.24, 0.24, 0xffe494, -hw + 0.35, f2Y + pH + 0.2, -hw + 0.35, false, {
+        preset: 'glow',
+        emissive: 0xffc855,
+        emissiveIntensity: 2.2,
+      }));
+      g.add(floor2Group);
+      g.userData.floor2Group = floor2Group;
+    } else if (type === 'window_wall') {
+      // Pillbox Wall with Horizontal Firing Slit (Player bullets shoot through freely, blocks zombies!)
+      g.add(makeBox(2.3, 0.92, 0.76, 0x6f7a85, 0, 0.46, 0, true, { preset: 'stone' }));
+      g.add(makeBox(0.34, 1.85, 0.8, 0x5c6670, -0.98, 0.925, 0, true, { preset: 'stone' }));
+      g.add(makeBox(0.34, 1.85, 0.8, 0x5c6670, 0.98, 0.925, 0, true, { preset: 'stone' }));
+      g.add(makeBox(2.34, 0.38, 0.86, 0x56606b, 0, 1.72, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(1.66, 0.08, 0.84, 0xa8b5c2, 0, 0.94, 0, false, { preset: 'metal' }));
+    } else if (type === 'gate') {
+      // Passable Player Gate (Blocks zombies, players walk through smoothly!)
+      g.add(makeBox(0.36, 1.85, 0.72, 0x6b7580, -1.0, 0.925, 0, true, { preset: 'stone' }));
+      g.add(makeBox(0.36, 1.85, 0.72, 0x6b7580, 1.0, 0.925, 0, true, { preset: 'stone' }));
+      g.add(makeBox(2.36, 0.24, 0.65, 0x505a63, 0, 1.82, 0, true, { preset: 'paintedMetal' }));
+      const doorLeaf = new THREE.Group();
+      doorLeaf.add(makeBox(1.64, 1.45, 0.16, 0x7c5e3e, 0, 0.75, 0, true, { preset: 'wood' }));
+      doorLeaf.add(makeBox(1.68, 0.14, 0.22, 0x9aa6b2, 0, 1.15, 0, false, { preset: 'metal' }));
+      doorLeaf.add(makeBox(1.68, 0.14, 0.22, 0x9aa6b2, 0, 0.42, 0, false, { preset: 'metal' }));
+      doorLeaf.add(makeBox(0.24, 0.16, 0.26, 0x4de67b, 0, 0.82, 0, false, {
+        preset: 'glow',
+        emissive: 0x35d665,
+        emissiveIntensity: 1.8,
+      }));
+      g.add(doorLeaf);
+      g.userData.doorLeaf = doorLeaf;
+    } else if (type === 'searchlight') {
+      // Tall Searchlight Tower revealing zombies outside night vision cone!
+      g.add(makeBox(1.15, 0.3, 1.15, 0x454e57, 0, 0.15, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.32, 3.8, 0.32, 0x5a6570, 0, 2.05, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.9, 0.65, 0.82, 0x3a434c, 0, 4.1, 0.1, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(0.76, 0.52, 0.12, 0xfff5b8, 0, 4.1, 0.54, false, {
+        preset: 'glow',
+        emissive: 0xffe478,
+        emissiveIntensity: 4.0,
+      }));
+      // Translucent light cone visual on ground ahead (+Z)
+      const coneGeo = new THREE.ConeGeometry(5.5, 22, 16, 1, true);
+      const coneMat = new THREE.MeshBasicMaterial({
+        color: 0xfff0a8,
+        transparent: true,
+        opacity: 0.09,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const cone = new THREE.Mesh(coneGeo, coneMat);
+      cone.rotation.x = -Math.PI / 2 + 0.17;
+      cone.position.set(0, 2.1, 11.4);
+      g.add(cone);
+      g.userData.lightCone = cone;
+      // Actual PointLight at midpoint of beam (cheap, zero shadow pass!)
+      const beamLight = new THREE.PointLight(0xffeeb0, 1.6, 26, 1.35);
+      beamLight.position.set(0, 3.2, 10.0);
+      g.add(beamLight);
+      g.userData.beamLight = beamLight;
+    } else if (type === 'barbed_wire') {
+      // Barbed Wire Entanglement (Heavy 65% slow + bleed DPS)
+      g.add(makeBox(2.2, 0.12, 1.2, 0x543a24, 0, 0.06, 0, false, { preset: 'wood' }));
+      [-0.9, 0, 0.9].forEach((px) => {
+        g.add(makeBox(0.16, 0.95, 0.16, 0x6b4a2d, px, 0.48, -0.35, true, { preset: 'wood' }));
+        g.add(makeBox(0.16, 0.95, 0.16, 0x6b4a2d, px, 0.48, 0.35, true, { preset: 'wood' }));
+      });
+      g.add(makeBox(2.2, 0.1, 0.1, 0xc8d4e0, 0, 0.42, -0.25, false, { preset: 'metal' }));
+      g.add(makeBox(2.2, 0.1, 0.1, 0xc8d4e0, 0, 0.72, 0.0, false, { preset: 'metal' }));
+      g.add(makeBox(2.2, 0.1, 0.1, 0xc8d4e0, 0, 0.48, 0.25, false, { preset: 'metal' }));
+      [-0.6, -0.2, 0.2, 0.6].forEach((bx) => {
+        g.add(makeBox(0.14, 0.45, 0.55, 0xdce6f0, bx, 0.56, 0, false, { preset: 'metal' }));
+      });
+    } else if (type === 'shock_trap') {
+      // Tesla Shock Coil Trap (AoE electric damage + 1.7s stun!)
+      g.add(makeBox(1.3, 0.26, 1.3, 0x424b54, 0, 0.13, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.34, 1.05, 0.34, 0x6b7885, 0, 0.75, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.68, 0.12, 0.68, 0x4cc9ff, 0, 0.6, 0, false, {
+        preset: 'glow',
+        emissive: 0x30b4ff,
+        emissiveIntensity: 2.2,
+      }));
+      g.add(makeBox(0.68, 0.12, 0.68, 0x4cc9ff, 0, 0.95, 0, false, {
+        preset: 'glow',
+        emissive: 0x30b4ff,
+        emissiveIntensity: 2.2,
+      }));
+      g.add(makeBox(0.46, 0.46, 0.46, 0xb8f2ff, 0, 1.46, 0, false, {
+        preset: 'glow',
+        emissive: 0x4cc9ff,
+        emissiveIntensity: 3.4,
+      }));
+    } else if (type === 'flame_trap') {
+      // Flame Jet Trap (Ignites nearby zombie crowds!)
+      g.add(makeBox(1.4, 0.26, 1.4, 0x4e4340, 0, 0.13, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(0.75, 0.52, 0.75, 0xc94230, 0, 0.5, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(1.15, 0.18, 0.22, 0x7d8a96, 0, 0.62, 0, false, { preset: 'metal' }));
+      g.add(makeBox(0.22, 0.18, 1.15, 0x7d8a96, 0, 0.62, 0, false, { preset: 'metal' }));
+      g.add(makeBox(0.28, 0.28, 0.28, 0xffaa38, 0, 0.92, 0, false, {
+        preset: 'glow',
+        emissive: 0xff6e1a,
+        emissiveIntensity: 3.4,
+      }));
+    } else if (type === 'decoy_trap') {
+      // Sonic Decoy Speaker (Lures zombies within 24m with loud sound waves!)
+      g.add(makeBox(1.1, 0.22, 1.1, 0x3c434a, 0, 0.11, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.24, 1.25, 0.24, 0x5c6670, 0, 0.8, 0, true, { preset: 'metal' }));
+      g.add(makeBox(0.95, 0.56, 0.62, 0xd9a438, 0, 1.56, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(0.32, 0.32, 0.68, 0x1e2328, -0.24, 1.56, 0, false, { preset: 'matte' }));
+      g.add(makeBox(0.32, 0.32, 0.68, 0x1e2328, 0.24, 1.56, 0, false, { preset: 'matte' }));
+      g.add(makeBox(0.22, 0.22, 0.22, 0xffe46b, 0, 1.98, 0, false, {
+        preset: 'glow',
+        emissive: 0xffb82e,
+        emissiveIntensity: 3.0,
+      }));
     }
+    return g;
+  }
+
+  // --- Military Supply Airdrop Crate (Tall Red Smoke Beacon!) ---
+  function createAirdropMesh() {
+    const g = new THREE.Group();
+    g.add(makeBox(1.85, 1.35, 1.45, 0x3a5234, 0, 0.68, 0, true, { preset: 'paintedMetal' }));
+    g.add(makeBox(1.94, 0.22, 1.54, 0x263622, 0, 1.25, 0, true, { preset: 'metal' }));
+    g.add(makeBox(1.94, 0.2, 1.54, 0x263622, 0, 0.14, 0, true, { preset: 'metal' }));
+    g.add(makeBox(0.56, 0.44, 1.52, 0xe8b948, 0, 0.68, 0, false, { preset: 'gold' }));
+    // Glowing red flare & tall sky beacon so players can spot it across the huge 260m map!
+    g.add(makeBox(0.28, 0.24, 0.28, 0xff4538, 0.65, 1.48, 0.35, false, {
+      preset: 'glow',
+      emissive: 0xff2c1f,
+      emissiveIntensity: 4.0,
+    }));
+    const beamGeo = new THREE.CylinderGeometry(0.18, 0.45, 28, 8, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xff4538,
+      transparent: true,
+      opacity: 0.26,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.y = 14.5;
+    g.add(beam);
+    g.userData = { beam };
+    return g;
+  }
+
+  // --- Permanent Player Death Loot Bag / Grave Crate (NEVER Despawns!) ---
+  function createDeathBagMesh() {
+    const g = new THREE.Group();
+    g.add(makeBox(1.15, 0.72, 0.85, 0x3e4854, 0, 0.36, 0, true, { preset: 'paintedMetal' }));
+    g.add(makeBox(1.22, 0.16, 0.92, 0xd9a438, 0, 0.68, 0, true, { preset: 'gold' }));
+    g.add(makeBox(0.32, 0.32, 0.1, 0xffffff, 0, 0.4, 0.44, false, {
+      preset: 'glow',
+      emissive: 0xffe484,
+      emissiveIntensity: 2.4,
+    }));
+    const ringGeo = new THREE.RingGeometry(0.65, 0.88, 20);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffd54f,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.08;
+    g.add(ring);
+    const beamGeo = new THREE.CylinderGeometry(0.14, 0.38, 22, 8, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xffd54f,
+      transparent: true,
+      opacity: 0.3,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.y = 11;
+    g.add(beam);
+    g.userData = { ring, beam };
+    return g;
+  }
+
+  // --- Tactical Co-op Quick Ping 3D Beacon ([Z] Key) ---
+  function createPingMesh(colorHex) {
+    const col = colorHex || 0x4cc9ff;
+    const g = new THREE.Group();
+    const ringGeo = new THREE.RingGeometry(0.45, 0.72, 20);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: col,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.1;
+    g.add(ring);
+    const beamGeo = new THREE.CylinderGeometry(0.08, 0.22, 16, 8, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: col,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.y = 8;
+    g.add(beam);
+    const diamond = makeBox(0.42, 0.42, 0.42, col, 0, 2.2, 0, false, {
+      preset: 'glow',
+      emissive: col,
+      emissiveIntensity: 3.2,
+    });
+    diamond.rotation.set(Math.PI / 4, Math.PI / 4, 0);
+    g.add(diamond);
+    g.userData = { ring, beam, diamond };
     return g;
   }
 
@@ -2122,6 +2444,9 @@ window.Game = window.Game || {};
     createPropMesh,
     createHouseMesh,
     createStructureMesh,
+    createAirdropMesh,
+    createDeathBagMesh,
+    createPingMesh,
     createLootMesh,
   };
 })(window.Game);

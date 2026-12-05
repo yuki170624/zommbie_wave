@@ -531,6 +531,111 @@ window.Game = window.Game || {};
       color: '#4f8ac9',
       desc: '射線の通る敵を迎撃する補助タレット（最大4基・塀や家は貫通不可・射撃で耐久消耗）。',
     },
+    watchtower: {
+      id: 'watchtower',
+      name: '2階建て防衛櫓',
+      category: 'buildable',
+      buildType: 'watchtower',
+      stackable: true,
+      maxStack: 4,
+      maxPlaced: 4,
+      maxHp: 1450,
+      size: { x: 4.8, z: 4.8 },
+      color: '#8f7254',
+      desc: '1階は四方の銃眼（窓）から一方的に射撃でき、階段を登って2階からも360°撃ち下ろせる防衛要塞！',
+    },
+    window_wall: {
+      id: 'window_wall',
+      name: '銃眼トーチカ壁',
+      category: 'buildable',
+      buildType: 'window_wall',
+      stackable: true,
+      maxStack: 32,
+      maxHp: 760,
+      size: { x: 2.2, z: 0.85 },
+      color: '#6e7c8a',
+      desc: 'ゾンビをせき止めつつ、味方の銃弾だけは銃眼（窓）から一方的に撃ち抜ける強化防壁。',
+    },
+    gate: {
+      id: 'gate',
+      name: '防衛ゲート門',
+      category: 'buildable',
+      buildType: 'gate',
+      stackable: true,
+      maxStack: 16,
+      maxHp: 680,
+      size: { x: 2.2, z: 0.8 },
+      color: '#73654e',
+      desc: 'プレイヤーだけスムーズに出入りでき、ゾンビの侵入をせき止める防衛門。',
+    },
+    searchlight: {
+      id: 'searchlight',
+      name: 'サーチライト塔',
+      category: 'buildable',
+      buildType: 'searchlight',
+      stackable: true,
+      maxStack: 8,
+      maxPlaced: 6,
+      maxHp: 360,
+      lightRange: 27,
+      color: '#ffe078',
+      desc: '設置した方向を強力に照らし、夜の視野外にいるゾンビも浮かび上がらせる照明塔（[R]で回転）。',
+    },
+    barbed_wire: {
+      id: 'barbed_wire',
+      name: '有刺鉄線',
+      category: 'buildable',
+      buildType: 'barbed_wire',
+      stackable: true,
+      maxStack: 32,
+      maxHp: 280,
+      dps: 14,
+      slow: 0.34,
+      color: '#8d99a6',
+      desc: '通り抜けるゾンビの移動速度を65%低下させ、継続的な出血ダメージを与える。',
+    },
+    shock_trap: {
+      id: 'shock_trap',
+      name: '電撃コイル罠',
+      category: 'buildable',
+      buildType: 'shock_trap',
+      stackable: true,
+      maxStack: 16,
+      maxHp: 260,
+      damage: 28,
+      stunTime: 1.7,
+      radius: 3.6,
+      cooldown: 2.3,
+      color: '#4cc9ff',
+      desc: '接近した周囲のゾンビに高圧電流を放ち、範囲ダメージ＋1.7秒間感電スタンさせる。',
+    },
+    flame_trap: {
+      id: 'flame_trap',
+      name: '火炎放射罠',
+      category: 'buildable',
+      buildType: 'flame_trap',
+      stackable: true,
+      maxStack: 16,
+      maxHp: 240,
+      damage: 24,
+      burnDps: 18,
+      radius: 3.9,
+      cooldown: 1.9,
+      color: '#ff7b29',
+      desc: '接近したゾンビの群れに炎を噴射し、広範囲を炎上させる。',
+    },
+    decoy_trap: {
+      id: 'decoy_trap',
+      name: 'おとりスピーカー',
+      category: 'buildable',
+      buildType: 'decoy_trap',
+      stackable: true,
+      maxStack: 16,
+      maxHp: 460,
+      lureRadius: 24,
+      color: '#e6b84c',
+      desc: '大音量のノイズを放ち、周囲24mのゾンビを家やプレイヤーから引きつけるデコイ装置。',
+    },
 
     // --- Weapon Attachments (Stackable) ---
     att_dot_sight: {
@@ -576,7 +681,19 @@ window.Game = window.Game || {};
       maxStack: 16,
       damageMult: 1.25,
       color: '#c95742',
-      desc: '[武器アタッチメント] 銃の攻撃力を+25%強化する。',
+      desc: '[武器アタッチメント] 銃の攻撃力を+25%強化する（マズル枠）。',
+    },
+    att_suppressor: {
+      id: 'att_suppressor',
+      name: 'サプレッサー',
+      category: 'attachment',
+      attSlot: 'muzzle',
+      stackable: true,
+      maxStack: 16,
+      noiseMult: 0.22,
+      spreadMult: 0.88,
+      color: '#526270',
+      desc: '[武器アタッチメント] 銃声を約78%消音し、昼の遠征で周囲のゾンビを呼び寄せにくくなる（マズル枠）。',
     },
   };
 
@@ -642,6 +759,62 @@ window.Game = window.Game || {};
       count: 1,
       cost: { scrap: 24, electronics: 10, stone: 12, gunpowder: 8 },
     },
+    {
+      id: 'craft_watchtower',
+      category: 'defense',
+      result: 'watchtower',
+      count: 1,
+      cost: { wood: 26, stone: 18, scrap: 10 },
+    },
+    {
+      id: 'craft_window_wall',
+      category: 'defense',
+      result: 'window_wall',
+      count: 2,
+      cost: { stone: 10, scrap: 6 },
+    },
+    {
+      id: 'craft_gate',
+      category: 'defense',
+      result: 'gate',
+      count: 1,
+      cost: { wood: 10, scrap: 6 },
+    },
+    {
+      id: 'craft_searchlight',
+      category: 'defense',
+      result: 'searchlight',
+      count: 1,
+      cost: { scrap: 8, electronics: 4, wood: 6 },
+    },
+    {
+      id: 'craft_barbed_wire',
+      category: 'defense',
+      result: 'barbed_wire',
+      count: 2,
+      cost: { scrap: 5, wood: 3 },
+    },
+    {
+      id: 'craft_shock_trap',
+      category: 'defense',
+      result: 'shock_trap',
+      count: 1,
+      cost: { scrap: 8, electronics: 5 },
+    },
+    {
+      id: 'craft_flame_trap',
+      category: 'defense',
+      result: 'flame_trap',
+      count: 1,
+      cost: { scrap: 7, gunpowder: 6 },
+    },
+    {
+      id: 'craft_decoy_trap',
+      category: 'defense',
+      result: 'decoy_trap',
+      count: 1,
+      cost: { wood: 6, scrap: 5, electronics: 3 },
+    },
     // Weapon Attachments
     {
       id: 'craft_dot_sight',
@@ -670,6 +843,13 @@ window.Game = window.Game || {};
       result: 'att_muzzle',
       count: 1,
       cost: { scrap: 6, stone: 4 },
+    },
+    {
+      id: 'craft_suppressor',
+      category: 'attachment',
+      result: 'att_suppressor',
+      count: 1,
+      cost: { scrap: 6, electronics: 2 },
     },
     // Gear & Supplies
     {
@@ -780,67 +960,93 @@ window.Game = window.Game || {};
     },
   ];
 
-  // --- House Upgrade Levels (Lv.1 -> Lv.100: Barrack Shack -> Grand Royal Castle!) ---
+  // --- House Upgrade Levels (Fixed 5 Tiers: Lv.1 -> Lv.5, Fixed Strong Durability 6,000 HP!) ---
+  // House durability does NOT increase via leveling; build defenses, towers & traps around the house instead!
   G.MAX_UPGRADE_LEVEL = 100;
+  G.HOUSE_FIXED_MAX_HP = 6000;
 
-  const HOUSE_TIERS = [
-    { name: '木造バラック小屋', wallColor: 0x6b583e, roofColor: 0x556436, trimColor: 0x4d3f2d, desc: '素朴な木造バラック。まずはここを拠点に守りを固めよう。' },
-    { name: '拡張材木基地', wallColor: 0x7c7465, roofColor: 0x4c5d33, trimColor: 0x67727d, desc: '鉄柱で補強された拡張基地。床面積とチェスト容量が増加。' },
-    { name: '石造前哨砦', wallColor: 0x737b82, roofColor: 0x435332, trimColor: 0x8b959e, desc: '堅牢な石造りの前哨砦。四隅の照明ポールで視界も確保。' },
-    { name: '重装甲バンカー', wallColor: 0x566069, roofColor: 0x3b4838, trimColor: 0x9aa6b2, desc: '鋼鉄装甲板で覆われた高耐久バンカー要塞。' },
-    { name: '鉄壁の見張り砦', wallColor: 0x68727c, roofColor: 0x394b59, trimColor: 0xadb8c4, desc: '四隅に見張り塔と胸壁を備えた本格的な要塞砦。' },
-    { name: '中世石造城塞', wallColor: 0x8e959c, roofColor: 0x334c70, trimColor: 0xc2cbd4, desc: '城壁の凹凸胸壁と四隅の尖塔・正門アーチを備えた石の城塞。' },
-    { name: '白亜の騎士城', wallColor: 0xd9dde2, roofColor: 0x2a5696, trimColor: 0xe6be5c, desc: '美しい白亜の城壁にロイヤルブルーの尖塔と2層天守閣がそびえる城。' },
-    { name: '黒曜鉄の覇王城', wallColor: 0x343a44, roofColor: 0x8c252b, trimColor: 0xe8b948, desc: '漆黒の黒曜石と真紅の尖塔・黄金装飾が威圧する覇王の居城。' },
-    { name: '黄金の帝国城', wallColor: 0xe6e4dc, roofColor: 0xd49b2a, trimColor: 0xf7cf5e, desc: '白亜と純金に輝く3層天守閣とかがり火を擁する帝国の大城郭。' },
-    { name: '伝説の王城キャッスル', wallColor: 0xf0f2f7, roofColor: 0x2665bf, trimColor: 0xffd54f, desc: '白亜大理石・純金装飾・輝く蒼玉クリスタル塔頂を戴く究極の王城！' },
+  G.HOUSE_LEVELS = [
+    {
+      level: 1,
+      tier: 0,
+      name: '木造バラック拠点',
+      width: 7.4,
+      depth: 6.2,
+      wallHeight: 2.8,
+      maxHp: G.HOUSE_FIXED_MAX_HP,
+      chestSlots: 24,
+      lightCount: 1,
+      roofColor: 0x556436,
+      wallColor: 0x6b583e,
+      trimColor: 0x4d3f2d,
+      cost: null,
+      desc: '基本拠点（耐久6,000固定・チェスト24マス・簡易浴槽＆作業台付き）。防衛設備で守りを固めよう！',
+    },
+    {
+      level: 2,
+      tier: 2,
+      name: '拡張石造ベース',
+      width: 9.0,
+      depth: 7.4,
+      wallHeight: 3.1,
+      maxHp: G.HOUSE_FIXED_MAX_HP,
+      chestSlots: 36,
+      lightCount: 2,
+      roofColor: 0x435332,
+      wallColor: 0x737b82,
+      trimColor: 0x8b959e,
+      cost: { wood: 30, stone: 24, scrap: 8 },
+      desc: '室内拡大・チェスト36マス・拠点照明2基（耐久は6,000固定）。',
+    },
+    {
+      level: 3,
+      tier: 4,
+      name: '重装甲バンカー砦',
+      width: 10.8,
+      depth: 8.6,
+      wallHeight: 3.5,
+      maxHp: G.HOUSE_FIXED_MAX_HP,
+      chestSlots: 48,
+      lightCount: 4,
+      roofColor: 0x394b59,
+      wallColor: 0x566069,
+      trimColor: 0xadb8c4,
+      cost: { wood: 55, stone: 50, scrap: 24, electronics: 8 },
+      desc: '四隅見張り塔＆四隅スポットライト・チェスト48マス（耐久は6,000固定）。',
+    },
+    {
+      level: 4,
+      tier: 6,
+      name: '白亜の騎士城',
+      width: 12.6,
+      depth: 9.8,
+      wallHeight: 4.0,
+      maxHp: G.HOUSE_FIXED_MAX_HP,
+      chestSlots: 54,
+      lightCount: 4,
+      roofColor: 0x2a5696,
+      wallColor: 0xd9dde2,
+      trimColor: 0xe6be5c,
+      cost: { wood: 90, stone: 85, scrap: 45, electronics: 18 },
+      desc: '白亜の城壁＆正門アーチ・チェスト54マス（耐久は6,000固定）。',
+    },
+    {
+      level: 5,
+      tier: 9,
+      name: '伝説の王城キャッスル',
+      width: 14.6,
+      depth: 11.2,
+      wallHeight: 4.6,
+      maxHp: G.HOUSE_FIXED_MAX_HP,
+      chestSlots: 60,
+      lightCount: 4,
+      roofColor: 0x2665bf,
+      wallColor: 0xf0f2f7,
+      trimColor: 0xffd54f,
+      cost: { wood: 140, stone: 130, scrap: 75, electronics: 32 },
+      desc: '最大規模の王城拠点・最大チェスト60マス・蒼玉クリスタル尖塔（耐久は6,000固定）。',
+    },
   ];
-
-  G.HOUSE_LEVELS = [];
-  for (let lv = 1; lv <= 100; lv++) {
-    const tier = Math.min(9, Math.floor((lv - 1) / 10));
-    const tDef = HOUSE_TIERS[tier];
-    const progress = (lv - 1) / 99;
-
-    const width = +(6.4 + progress * 9.4).toFixed(2); // 6.4m -> 15.8m
-    const depth = +(5.4 + progress * 7.2).toFixed(2); // 5.4m -> 12.6m
-    const wallHeight = +(2.6 + progress * 2.2).toFixed(2); // 2.6m -> 4.8m
-    const maxHp = Math.round(1200 * Math.pow(1.0705, lv - 1) / 50) * 50; // 1,200 -> ~1,020,000!
-    const chestSlots = Math.min(60, 18 + Math.floor(lv / 6) * 6);
-    const lightCount = lv >= 20 ? 4 : lv >= 5 ? 2 : 1;
-
-    let cost = null;
-    if (lv > 1) {
-      const m = lv - 1;
-      cost = {
-        wood: Math.round(6 + m * 2.4 + Math.pow(m, 1.38) * 0.45),
-        stone: Math.round(4 + m * 2.2 + Math.pow(m, 1.42) * 0.48),
-      };
-      if (lv >= 5) {
-        cost.scrap = Math.round(2 + (m - 3) * 1.6 + Math.pow(Math.max(0, m - 3), 1.35) * 0.35);
-      }
-      if (lv >= 15) {
-        cost.electronics = Math.round(1 + (m - 13) * 0.8 + Math.pow(Math.max(0, m - 13), 1.25) * 0.2);
-      }
-    }
-
-    G.HOUSE_LEVELS.push({
-      level: lv,
-      tier,
-      name: tDef.name,
-      width,
-      depth,
-      wallHeight,
-      maxHp,
-      chestSlots,
-      lightCount,
-      roofColor: tDef.roofColor,
-      wallColor: tDef.wallColor,
-      trimColor: tDef.trimColor,
-      cost,
-      desc: tDef.desc,
-    });
-  }
 
   // --- Perimeter Wall / Castle Rampart Levels (Lv.1 -> Lv.100) ---
   const WALL_TIERS = [
@@ -1077,10 +1283,19 @@ window.Game = window.Game || {};
       bear_trap: `<svg viewBox="0 0 32 32"><rect x="5" y="18" width="22" height="5" fill="#707b85"/><rect x="7" y="12" width="4" height="6" fill="#c7d1db"/><rect x="14" y="12" width="4" height="6" fill="#c7d1db"/><rect x="21" y="12" width="4" height="6" fill="#c7d1db"/><rect x="12" y="17" width="8" height="4" fill="#d94e3b"/></svg>`,
       landmine: `<svg viewBox="0 0 32 32"><rect x="6" y="15" width="20" height="9" fill="#5e6858"/><rect x="10" y="12" width="12" height="4" fill="#7c8775"/><rect x="13" y="10" width="6" height="3" fill="#e84835"/></svg>`,
       turret: `<svg viewBox="0 0 32 32"><rect x="10" y="20" width="12" height="6" fill="#5a646e"/><rect x="13" y="14" width="6" height="6" fill="#7c8794"/><rect x="8" y="9" width="13" height="7" fill="#4f8ac9"/><rect x="21" y="11" width="8" height="3" fill="#c7d3de"/></svg>`,
+      watchtower: `<svg viewBox="0 0 32 32"><rect x="6" y="15" width="20" height="13" fill="#7a644e"/><rect x="10" y="19" width="5" height="4" fill="#1a1f24"/><rect x="17" y="19" width="5" height="4" fill="#1a1f24"/><rect x="4" y="12" width="24" height="3" fill="#9c8062"/><rect x="6" y="6" width="20" height="6" fill="#8f7254"/><rect x="8" y="4" width="4" height="2" fill="#b59777"/><rect x="14" y="4" width="4" height="2" fill="#b59777"/><rect x="20" y="4" width="4" height="2" fill="#b59777"/></svg>`,
+      window_wall: `<svg viewBox="0 0 32 32"><rect x="4" y="8" width="24" height="18" fill="#6e7c8a"/><rect x="7" y="12" width="18" height="5" fill="#182026"/><rect x="5" y="10" width="22" height="2" fill="#96a4b3"/><rect x="5" y="17" width="22" height="2" fill="#96a4b3"/></svg>`,
+      gate: `<svg viewBox="0 0 32 32"><rect x="4" y="6" width="5" height="21" fill="#7c8791"/><rect x="23" y="6" width="5" height="21" fill="#7c8791"/><rect x="9" y="10" width="14" height="15" fill="#7a5e40"/><rect x="15" y="10" width="2" height="15" fill="#3a2d20"/><rect x="11" y="16" width="3" height="3" fill="#e6be5c"/><rect x="18" y="16" width="3" height="3" fill="#e6be5c"/></svg>`,
+      searchlight: `<svg viewBox="0 0 32 32"><rect x="13" y="13" width="6" height="15" fill="#505a63"/><rect x="9" y="25" width="14" height="3" fill="#3a424a"/><rect x="8" y="6" width="11" height="8" fill="#7c8a96"/><polygon points="19,6 30,2 30,16 19,14" fill="#ffe678" opacity="0.85"/></svg>`,
+      barbed_wire: `<svg viewBox="0 0 32 32"><rect x="4" y="21" width="24" height="4" fill="#6b4b2e"/><rect x="6" y="11" width="3" height="12" fill="#7a5534"/><rect x="23" y="11" width="3" height="12" fill="#7a5534"/><rect x="5" y="13" width="22" height="2" fill="#c5d1dc"/><rect x="5" y="18" width="22" height="2" fill="#a8b5c2"/><rect x="10" y="10" width="2" height="6" fill="#eef4fa"/><rect x="19" y="15" width="2" height="6" fill="#eef4fa"/></svg>`,
+      shock_trap: `<svg viewBox="0 0 32 32"><rect x="7" y="22" width="18" height="5" fill="#46505a"/><rect x="13" y="10" width="6" height="12" fill="#788896"/><rect x="10" y="12" width="12" height="2" fill="#4cc9ff"/><rect x="10" y="17" width="12" height="2" fill="#4cc9ff"/><rect x="12" y="5" width="8" height="5" fill="#a8ebff"/></svg>`,
+      flame_trap: `<svg viewBox="0 0 32 32"><rect x="6" y="20" width="20" height="7" fill="#5e4b45"/><rect x="11" y="14" width="10" height="6" fill="#c94836"/><rect x="13" y="7" width="6" height="8" fill="#ff8c29"/><rect x="14" y="4" width="4" height="5" fill="#fff099"/></svg>`,
+      decoy_trap: `<svg viewBox="0 0 32 32"><rect x="13" y="15" width="6" height="12" fill="#525b63"/><rect x="8" y="24" width="16" height="4" fill="#3a4148"/><rect x="7" y="7" width="18" height="9" fill="#d9a438"/><rect x="10" y="9" width="5" height="5" fill="#23282e"/><rect x="17" y="9" width="5" height="5" fill="#23282e"/></svg>`,
       att_dot_sight: `<svg viewBox="0 0 32 32"><rect x="7" y="10" width="18" height="12" fill="#3e4750"/><rect x="10" y="12" width="12" height="8" fill="#1d2226"/><rect x="14" y="14" width="4" height="4" fill="#45e675"/><rect x="10" y="22" width="12" height="3" fill="#6d7885"/></svg>`,
       att_tac_light: `<svg viewBox="0 0 32 32"><rect x="5" y="12" width="14" height="8" fill="#58636e"/><rect x="19" y="10" width="5" height="12" fill="#8b98a6"/><rect x="24" y="11" width="4" height="10" fill="#fff08a"/></svg>`,
       att_ext_mag: `<svg viewBox="0 0 32 32"><rect x="11" y="6" width="10" height="18" fill="#6b7580"/><rect x="11" y="21" width="12" height="5" fill="#d6993e"/><rect x="13" y="9" width="6" height="3" fill="#a8b4c0"/></svg>`,
       att_muzzle: `<svg viewBox="0 0 32 32"><rect x="5" y="12" width="18" height="8" fill="#505963"/><rect x="23" y="11" width="5" height="10" fill="#c95742"/><rect x="10" y="14" width="3" height="4" fill="#2b3036"/><rect x="16" y="14" width="3" height="4" fill="#2b3036"/></svg>`,
+      att_suppressor: `<svg viewBox="0 0 32 32"><rect x="4" y="12" width="24" height="8" fill="#353f49"/><rect x="6" y="13" width="20" height="3" fill="#5a6978"/><rect x="26" y="13" width="3" height="6" fill="#21272d"/><rect x="8" y="19" width="16" height="2" fill="#45c46d"/></svg>`,
     };
     return svgs[itemId] || `<svg viewBox="0 0 32 32"><rect x="6" y="6" width="20" height="20" fill="${c}"/></svg>`;
   };

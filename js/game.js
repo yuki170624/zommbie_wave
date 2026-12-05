@@ -34,6 +34,7 @@ window.Game = window.Game || {};
       // Player state
       this.player = {
         x: 0,
+        y: 0,
         z: 5.5,
         yaw: 0,
         pitch: 0,
@@ -41,6 +42,8 @@ window.Game = window.Game || {};
         moving: false,
         hp: 100,
         maxHp: 100,
+        stamina: 100,
+        maxStamina: 100,
         speed: 6.8,
         radius: 0.45,
         mesh: null,
@@ -57,13 +60,18 @@ window.Game = window.Game || {};
         isAiming: false,
         invulnTimer: 0,
         insideHouse: false,
+        daysWithoutBath: 0,
+        bathDirtyAccum: 0,
+        bathTimer: 0,
+        downed: false,
+        downedTimer: 0,
         infected: false,
         infectedTimer: 0,
         infectedAttackCooldown: 0,
         deadRespawnTimer: 0,
       };
 
-      // House & Perimeter Wall state (Lv.1 -> Lv.100!)
+      // House & Perimeter Wall state (House Lv.1..5 with Fixed Strong 6,000 HP!)
       this.house = {
         levelIndex: 0,
         hp: G.HOUSE_LEVELS[0].maxHp,
@@ -72,14 +80,27 @@ window.Game = window.Game || {};
       };
       this.wallLevel = 0; // 0 = not built yet, 1..100 = perimeter rampart level
 
-      // Wave & Score state
+      // Endless Day (20m Expedition) <-> Night (10-Wave Siege) State
+      this.day = 1;
+      this.dayDuration = 1200; // 20 minutes daytime expedition (skippable anytime with [G])
+      this.dayTimeLeft = 1200;
+      this.duskWarned = false;
+      this.nightWavesPerNight = 10;
+      this.nightWaveInDay = 0;
       this.wave = 1;
       this.isNight = false;
-      this.wavePhase = 'prep'; // 'prep' | 'combat'
-      this.prepTimer = 6.0;
+      this.wavePhase = 'day'; // 'day' | 'night_prep' | 'night'
+      this.prepTimer = 5.0;
       this.spawnQueue = [];
       this.spawnTimer = 0;
       this.zombies = [];
+      this.drops = [];
+      this.deathBags = []; // Permanent death loot bags (NEVER despawn!)
+      this.airdrops = []; // Distant expedition supply crates!
+      this.kills = 0;
+      this.score = 0;
+      this.droppedAxeOnce = false;
+      this.droppedPickOnce = false;
       this.drops = [];
       this.kills = 0;
       this.score = 0;
@@ -222,6 +243,17 @@ window.Game = window.Game || {};
 
         if (this.player.infected || this.player.deadRespawnTimer > 0) return;
 
+        // While Downed (online co-op), allow [R] to give up & trigger respawn immediately or WASD crawl
+        if (this.player.downed) {
+          this.keys[code] = true;
+          if (code === 'KeyR' && !e.repeat) {
+            this.handlePlayerDeath();
+          } else if (code === 'KeyZ' && !e.repeat) {
+            this.placeQuickPing('助けが必要！', 0xff4c40);
+          }
+          return;
+        }
+
         if (code === 'Tab' || code === 'KeyI') {
           e.preventDefault();
           if (this.modalOpen) {
@@ -248,6 +280,8 @@ window.Game = window.Game || {};
 
         if (code === 'KeyF') {
           this.tryPickupNearest();
+        } else if (code === 'KeyZ' && !e.repeat) {
+          this.placeQuickPing();
         } else if (code === 'KeyX' && !e.repeat) {
           this.dropSelectedHotbarItem();
         } else if (code === 'KeyR') {
@@ -259,9 +293,13 @@ window.Game = window.Game || {};
           }
         } else if (code === 'KeyQ') {
           this.buildRotY = (this.buildRotY + Math.PI / 2) % (Math.PI * 2);
-        } else if (code === 'KeyG') {
-          if (this.wavePhase === 'prep') {
-            this.prepTimer = 0.05;
+        } else if (code === 'KeyG' && !e.repeat) {
+          if (this.net.isHost()) {
+            if (this.wavePhase === 'day') {
+              this.startNight();
+            } else if (this.wavePhase === 'night_prep') {
+              this.prepTimer = 0.05;
+            }
           }
         } else if (code.startsWith('Digit')) {
           const num = parseInt(code.replace('Digit', ''), 10);
@@ -302,7 +340,7 @@ window.Game = window.Game || {};
         if (this.viewMode === 'fps') {
           this.requestFpsPointerLock();
         }
-        if (this.player.infected || this.player.deadRespawnTimer > 0) return;
+        if (this.player.infected || this.player.downed || this.player.deadRespawnTimer > 0) return;
         if (e.button === 0) {
           this.mouse.downLeft = true;
           this.mouse.justPressedLeft = true;
@@ -336,7 +374,7 @@ window.Game = window.Game || {};
         'wheel',
         (e) => {
           if (this.state !== 'playing' || this.modalOpen) return;
-          if (this.player.infected || this.player.deadRespawnTimer > 0) return;
+          if (this.player.infected || this.player.downed || this.player.deadRespawnTimer > 0) return;
           const dir = e.deltaY > 0 ? 1 : -1;
           const next = (this.inv.selectedHotbar + dir + this.inv.hotbarSize) % this.inv.hotbarSize;
           this.selectHotbar(next);
@@ -354,11 +392,15 @@ window.Game = window.Game || {};
       this.inv.reset();
       this.world.resetWorld();
 
-      // Clear zombies & drops
+      // Clear zombies, drops, deathBags & airdrops
       this.zombies.forEach((z) => this.world.scene.remove(z.mesh));
       this.zombies = [];
       this.drops.forEach((d) => this.world.scene.remove(d.mesh));
       this.drops = [];
+      this.deathBags.forEach((b) => this.world.scene.remove(b.mesh));
+      this.deathBags = [];
+      this.airdrops.forEach((a) => this.world.scene.remove(a.mesh));
+      this.airdrops = [];
 
       // Reset player
       if (typeof location !== 'undefined' && location.search.indexOf('fps=1') !== -1) {
@@ -367,11 +409,14 @@ window.Game = window.Game || {};
       this.player.x = 0;
       this.player.z = 5.4;
       this.player.yaw = 0;
+      this.player.y = 0;
       this.player.pitch = 0;
       this.player.recoilPitch = 0;
       this.player.moving = false;
       this.player.hp = 100;
       this.player.maxHp = 100;
+      this.player.stamina = 100;
+      this.player.maxStamina = 100;
       this.player.fireCooldown = 0;
       this.player.reloadTimer = 0;
       this.player.swingTimer = 0;
@@ -380,6 +425,11 @@ window.Game = window.Game || {};
       this.player.recoilKickYaw = 0;
       this.player.isAiming = false;
       this.player.insideHouse = false;
+      this.player.daysWithoutBath = 0;
+      this.player.bathDirtyAccum = 0;
+      this.player.bathTimer = 0;
+      this.player.downed = false;
+      this.player.downedTimer = 0;
       this.player.infected = false;
       this.player.infectedTimer = 0;
       this.player.infectedAttackCooldown = 0;
@@ -387,23 +437,39 @@ window.Game = window.Game || {};
       this.world.setViewMode(this.viewMode);
       if (this.player.mesh) {
         this.player.mesh.visible = this.viewMode !== 'fps';
+        this.player.mesh.rotation.x = 0;
         G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
       }
 
-      // Reset house & walls
+      // Clear permanent death bags & expedition airdrops on fresh start
+      this.deathBags.forEach((db) => this.world.scene.remove(db.mesh));
+      this.deathBags = [];
+      this.airdrops.forEach((ad) => this.world.scene.remove(ad.mesh));
+      this.airdrops = [];
+
+      // Reset house & walls (Fixed 6,000 HP!)
       this.house.levelIndex = 0;
       this.house.maxHp = G.HOUSE_LEVELS[0].maxHp;
       this.house.hp = this.house.maxHp;
       this.house.hitFlash = 0;
       this.wallLevel = 0;
 
-      // Reset waves
+      // Reset Endless Day (20m) <-> Night (10 Waves) Cycle!
       this._pendingSnapshot = null;
       this.guestKilledAt.clear();
+      this.day = 1;
       this.wave = 1;
+      this.nightWaveInDay = 0;
       this.isNight = false;
-      this.wavePhase = 'prep';
-      this.prepTimer = 6.0;
+      this.wavePhase = 'day';
+      this.dayTimeLeft = this.dayDuration;
+      this.duskWarned = false;
+      this.prepTimer = 5.0;
+      this.world.setNightMode(false);
+      this.world.setDuskFactor(0);
+      if (this.net.isHost()) {
+        this.spawnDayExpeditionContent();
+      }
       if (typeof location !== 'undefined' && location.search.indexOf('night=1') !== -1) {
         this.wave = 2;
         this.isNight = true;
@@ -412,12 +478,13 @@ window.Game = window.Game || {};
         this.world.nightFactor = 1.0;
       }
       if (typeof location !== 'undefined' && location.search.indexOf('castle=1') !== -1) {
-        // Quick preview mode for Lv.100 Royal Castle & Walls!
-        this.house.levelIndex = 99;
-        this.house.maxHp = G.HOUSE_LEVELS[99].maxHp;
+        // Quick preview mode for Lv.5 Royal Castle & Walls!
+        const maxHouseIdx = G.HOUSE_LEVELS.length - 1;
+        this.house.levelIndex = maxHouseIdx;
+        this.house.maxHp = G.HOUSE_LEVELS[maxHouseIdx].maxHp;
         this.house.hp = this.house.maxHp;
-        this.inv.expandChest(G.HOUSE_LEVELS[99].chestSlots);
-        this.world.buildHouse(99);
+        this.inv.expandChest(G.HOUSE_LEVELS[maxHouseIdx].chestSlots);
+        this.world.buildHouse(maxHouseIdx);
         this.wallLevel = 100;
         this.world.buildPerimeterWalls('stone_wall', 100);
         this.player.z = this.world.houseBounds.hd + 5.5;
@@ -548,6 +615,7 @@ window.Game = window.Game || {};
         return {
           savedAt: data.savedAt || Date.now(),
           playerName: data.playerName || '兵士',
+          day: data.day || 1,
           wave: data.wave || 1,
           houseLv: (data.house.levelIndex || 0) + 1,
           wallLv: data.wallLevel || 0,
@@ -579,6 +647,7 @@ window.Game = window.Game || {};
             yaw: +this.player.yaw.toFixed(2),
             hp: Math.ceil(this.player.hp),
             maxHp: this.player.maxHp,
+            daysWithoutBath: this.player.daysWithoutBath || 0,
           },
           inv: {
             hotbar: this.inv.hotbar,
@@ -593,6 +662,9 @@ window.Game = window.Game || {};
             maxHp: this.house.maxHp,
           },
           wallLevel: this.wallLevel || 0,
+          day: this.day || 1,
+          dayTimeLeft: +Math.max(0, this.dayTimeLeft || 0).toFixed(1),
+          nightWaveInDay: this.nightWaveInDay || 0,
           wave: this.wave,
           isNight: this.isNight,
           wavePhase: this.wavePhase,
@@ -620,6 +692,7 @@ window.Game = window.Game || {};
               z: +z.z.toFixed(2),
               hp: Math.ceil(z.hp),
               maxHp: z.maxHp,
+              isRoamer: !!z.isRoamer,
             })),
           drops: this.drops.map((d) => ({
             id: d.id,
@@ -629,11 +702,23 @@ window.Game = window.Game || {};
             z: +d.z.toFixed(2),
             age: +(d.age || 0).toFixed(1),
           })),
+          deathBags: this.deathBags.map((b) => ({
+            id: b.id,
+            ownerName: b.ownerName,
+            x: +b.x.toFixed(2),
+            z: +b.z.toFixed(2),
+            items: b.items,
+          })),
+          airdrops: this.airdrops.map((a) => ({
+            id: a.id,
+            x: +a.x.toFixed(2),
+            z: +a.z.toFixed(2),
+          })),
         };
         localStorage.setItem(this.saveKey, JSON.stringify(payload));
         if (!silent && this.ui) {
           this.ui.pushNotice(
-            `セーブ完了！（Wave ${this.wave} ・ 拠点 Lv.${this.house.levelIndex + 1}）`,
+            `セーブ完了！（Day ${this.day} ・ Wave ${this.wave} ・ 拠点 Lv.${this.house.levelIndex + 1}）`,
             'good'
           );
         }
@@ -666,13 +751,17 @@ window.Game = window.Game || {};
       this.inv.reset();
       this.world.resetWorld();
 
-      // Clear zombies & drops
+      // Clear zombies, drops, deathBags & airdrops
       this.zombies.forEach((z) => this.world.scene.remove(z.mesh));
       this.zombies = [];
       this.drops.forEach((d) => this.world.scene.remove(d.mesh));
       this.drops = [];
+      this.deathBags.forEach((b) => this.world.scene.remove(b.mesh));
+      this.deathBags = [];
+      this.airdrops.forEach((a) => this.world.scene.remove(a.mesh));
+      this.airdrops = [];
 
-      // Restore house
+      // Restore house (clamped to fixed 5 tiers!)
       const lvIdx = Math.max(0, Math.min(G.HOUSE_LEVELS.length - 1, data.house.levelIndex || 0));
       const hDef = G.HOUSE_LEVELS[lvIdx];
       this.house.levelIndex = lvIdx;
@@ -721,11 +810,18 @@ window.Game = window.Game || {};
         this.viewMode = 'fps';
       }
       this.player.x = data.player ? data.player.x : 0;
+      this.player.y = 0;
       this.player.z = data.player ? data.player.z : this.world.houseBounds.hd + 2.5;
       this.player.yaw = data.player ? data.player.yaw : 0;
       this.player.pitch = 0;
       this.player.recoilPitch = 0;
       this.player.moving = false;
+      this.player.stamina = this.player.maxStamina;
+      this.player.daysWithoutBath = data.player && data.player.daysWithoutBath ? data.player.daysWithoutBath : 0;
+      this.player.bathDirtyAccum = 0;
+      this.player.bathTimer = 0;
+      this.player.downed = false;
+      this.player.downedTimer = 0;
       this.syncPlayerMaxHp(false);
       this.player.hp = Math.max(1, Math.min(this.player.maxHp, data.player ? data.player.hp : this.player.maxHp));
       this.player.fireCooldown = 0;
@@ -742,18 +838,29 @@ window.Game = window.Game || {};
       this.world.setViewMode(this.viewMode);
       if (this.player.mesh) {
         this.player.mesh.visible = this.viewMode !== 'fps';
+        this.player.mesh.rotation.x = 0;
         G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
       }
       this.player.insideHouse = this.world.isPointInsideHouse(this.player.x, this.player.z);
       this.world.setHouseRoofHidden(this.player.insideHouse);
 
-      // Restore wave, lighting, score & active zombies/drops
+      // Restore day/night cycle, wave, lighting, score & active entities
+      this.day = Math.max(1, data.day || 1);
+      this.dayTimeLeft = data.dayTimeLeft !== undefined ? data.dayTimeLeft : this.dayDuration;
+      this.nightWaveInDay = data.nightWaveInDay || 0;
+      this.duskWarned = this.dayTimeLeft <= 120;
       this.wave = Math.max(1, data.wave || 1);
       this.isNight = !!data.isNight;
       this.world.setNightMode(this.isNight);
       this.world.nightFactor = this.isNight ? 1.0 : 0.0;
-      this.wavePhase = data.wavePhase || 'prep';
-      this.prepTimer = data.prepTimer !== undefined ? data.prepTimer : 15.0;
+      this.world.setDuskFactor(!this.isNight && this.dayTimeLeft <= 120 ? (120 - this.dayTimeLeft) / 120 : 0);
+      this.wavePhase =
+        data.wavePhase === 'prep'
+          ? this.isNight
+            ? 'night_prep'
+            : 'day'
+          : data.wavePhase || (this.isNight ? 'night' : 'day');
+      this.prepTimer = data.prepTimer !== undefined ? data.prepTimer : 5.0;
       this.spawnQueue = Array.isArray(data.spawnQueue) ? data.spawnQueue.slice() : [];
       this.kills = data.kills || 0;
       this.score = data.score || 0;
@@ -762,14 +869,11 @@ window.Game = window.Game || {};
 
       if (Array.isArray(data.zombies)) {
         data.zombies.forEach((sz) => {
-          this.spawnZombie(sz.typeId);
+          this.spawnZombie(sz.typeId, { x: sz.x, z: sz.z, isRoamer: !!sz.isRoamer });
           const z = this.zombies[this.zombies.length - 1];
           if (z) {
-            z.x = sz.x;
-            z.z = sz.z;
             z.hp = Math.max(1, sz.hp);
             if (sz.maxHp) z.maxHp = sz.maxHp;
-            z.mesh.position.set(z.x, 0, z.z);
           }
         });
       }
@@ -781,12 +885,24 @@ window.Game = window.Game || {};
         });
       }
 
+      if (Array.isArray(data.deathBags)) {
+        data.deathBags.forEach((bag) => {
+          this.spawnDeathBag(bag.x, bag.z, bag.items, bag.ownerName, bag.id, true);
+        });
+      }
+
+      if (Array.isArray(data.airdrops)) {
+        data.airdrops.forEach((ad) => {
+          this.spawnAirdrop(ad.x, ad.z, ad.id, true);
+        });
+      }
+
       this.syncPlayerVisuals();
       this.state = 'playing';
       this.modalOpen = null;
       this.ui.onGameStart();
       this.ui.pushNotice(
-        `セーブデータを再開しました！（Wave ${this.wave} ・ 拠点 Lv.${lvIdx + 1}）`,
+        `セーブデータを再開しました！（Day ${this.day} ・ Wave ${this.wave} ・ 拠点 Lv.${lvIdx + 1}）`,
         'good'
       );
       return true;
@@ -953,25 +1069,445 @@ window.Game = window.Game || {};
 
     respawnPlayerAtHouse() {
       this.player.deadRespawnTimer = 0;
+      this.player.downed = false;
+      this.player.downedTimer = 0;
       this.player.infected = false;
       this.player.infectedTimer = 0;
       this.player.x = 0;
+      this.player.y = 0;
       this.player.z = 0.2;
       this.player.yaw = 0;
       this.player.hp = this.player.maxHp;
+      this.player.stamina = this.player.maxStamina;
       this.player.invulnTimer = 3.0;
       this.player.insideHouse = true;
       this.world.setHouseRoofHidden(true);
       if (this.player.mesh) {
         G.Voxels.setPlayerInfectedVisual(this.player.mesh, false);
+        this.player.mesh.rotation.x = 0;
         this.player.mesh.visible = this.viewMode !== 'fps';
       }
+      // Ensure player has at least a Combat Knife to fight back toward their death bag!
+      const hasAnyWeapon = this.inv.hotbar.some((it) => it && (G.ITEMS[it.id].category === 'weapon' || G.ITEMS[it.id].category === 'tool'));
+      if (!hasAnyWeapon) {
+        this.inv.hotbar[0] = G.createItemInstance('knife', 1);
+        this.inv.selectedHotbar = 0;
+      }
+      this.syncPlayerVisuals();
       G.sound.playRespawn();
       this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0x6ee2ff, 3.2, 0.45);
       this.world.spawnParticles(this.player.x, 1.2, this.player.z, 0xffe484, 24, 5.0, 0.18);
       if (this.ui) {
-        this.ui.pushNotice('家から復活しました！ 拠点防衛に戻ろう！', 'good');
+        this.ui.pushNotice('家の中に復活しました！倒された場所の遺品バッグ（☠）を取りに戻ろう！', 'good');
+        this.ui.renderAll();
+      }
+    }
+
+    // --- Scent / Hygiene (Bath) & Sound Stealth System ---
+    getPlayerSmellRadius() {
+      const days = Math.max(0, this.player.daysWithoutBath || 0);
+      if (days <= 0) return 5.5;
+      if (days === 1) return 10.5;
+      if (days === 2) return 16.0;
+      return Math.min(28.0, 22.0 + (days - 3) * 3.0);
+    }
+
+    startBath() {
+      if (this.player.bathTimer > 0) return;
+      this.player.bathTimer = 2.4;
+      G.sound.playBath();
+      this.world.spawnParticles(this.player.x, 1.2, this.player.z, 0xb8f0ff, 14, 2.2, 0.16);
+      if (this.ui) {
+        this.ui.pushNotice('お風呂に入っています...（体の匂いを洗い流しています）', 'info');
+      }
+    }
+
+    finishBath() {
+      this.player.bathTimer = 0;
+      this.player.daysWithoutBath = 0;
+      this.player.bathDirtyAccum = 0;
+      const heal = Math.round(this.player.maxHp * 0.25);
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+      this.player.stamina = this.player.maxStamina;
+      G.sound.playBath();
+      this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0x5cd8ff, 2.8, 0.4);
+      this.world.spawnParticles(this.player.x, 1.3, this.player.z, 0xd8f8ff, 20, 3.2, 0.15);
+      if (this.ui) {
+        this.ui.pushNotice('さっぱりした！匂いが完全に消え、ゾンビに気づかれにくくなった！', 'good');
         this.ui.renderStatusHUD();
+      }
+    }
+
+    emitNoise(x, z, radius, showRing) {
+      if (radius <= 0) return;
+      if (showRing !== false && radius >= 8) {
+        this.world.spawnNoiseRing(x, z, radius);
+      }
+      if (!this.net.isHost()) {
+        if (this.net.isOnline() && radius >= 7) {
+          this.net.sendAction('noise', { x: +x.toFixed(1), z: +z.toFixed(1), r: Math.round(radius) });
+        }
+        return;
+      }
+      this.alertZombiesByNoise(x, z, radius);
+    }
+
+    alertZombiesByNoise(x, z, radius) {
+      for (let i = 0; i < this.zombies.length; i++) {
+        const zb = this.zombies[i];
+        if (zb.dead) continue;
+        const d = Math.hypot(zb.x - x, zb.z - z);
+        if (d <= radius) {
+          zb.alertTimer = Math.max(zb.alertTimer || 0, 15.0);
+          zb.noiseTargetX = x;
+          zb.noiseTargetZ = z;
+        }
+      }
+    }
+
+    // --- Online Co-op Downed & Revive + Permanent Death Bag Respawn System ---
+    enterDownedState() {
+      this.player.downed = true;
+      this.player.downedTimer = 30.0;
+      this.player.hp = 1;
+      this.player.reloadTimer = 0;
+      this.mouse.downLeft = false;
+      this.mouse.downRight = false;
+      if (this.modalOpen) this.closeModal();
+      this.world.updatePlacementGhost(null);
+      G.sound.playAlert();
+      this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0xff4538, 3.2, 0.45);
+      this.placeQuickPing(`${this.playerName} ダウン！助けが必要`, 0xff4538);
+      if (this.ui) {
+        this.ui.pushNotice('ダウンした！30秒以内に仲間に [E] で蘇生してもらおう（[R]で即リスポーン）', 'warn');
+        this.ui.renderStatusHUD();
+      }
+    }
+
+    findNearbyDownedPeer(maxDist) {
+      if (this.player.downed || this.player.infected || this.player.deadRespawnTimer > 0) return null;
+      if (!this.net || this.net.peers.size === 0) return null;
+      let best = null;
+      let bestD = maxDist || 3.2;
+      for (const peer of this.net.peers.values()) {
+        if (!peer.downed || peer.respawning) continue;
+        const d = Math.hypot(peer.x - this.player.x, peer.z - this.player.z);
+        if (d <= bestD) {
+          bestD = d;
+          best = peer;
+        }
+      }
+      return best;
+    }
+
+    tryReviveDownedPeer(peer) {
+      if (!peer || !peer.downed) return false;
+      G.sound.playCure();
+      this.world.spawnShockwaveRing(peer.x, 0.2, peer.z, 0x4ef59c, 2.8, 0.4);
+      this.world.spawnParticles(peer.x, 1.0, peer.z, 0x6effb8, 22, 4.5, 0.16);
+      if (this.ui) this.ui.pushNotice(`${peer.name} を蘇生した！`, 'good');
+      if (this.net && this.net.isOnline()) {
+        this.net.sendAction('revive_peer', { targetId: peer.id, healerName: this.playerName });
+      }
+      return true;
+    }
+
+    receiveRevive(healerName) {
+      if (!this.player.downed) return;
+      this.player.downed = false;
+      this.player.downedTimer = 0;
+      this.player.hp = Math.max(25, Math.round(this.player.maxHp * 0.55));
+      this.player.invulnTimer = 2.5;
+      if (this.player.mesh) this.player.mesh.rotation.x = 0;
+      G.sound.playCure();
+      this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0x4ef59c, 3.0, 0.4);
+      if (this.ui) {
+        this.ui.pushNotice(`${healerName || '仲間'} に蘇生してもらった！`, 'good');
+        this.ui.renderStatusHUD();
+      }
+    }
+
+    handlePlayerDeath() {
+      this.player.downed = false;
+      this.player.downedTimer = 0;
+      this.player.infected = false;
+      this.player.infectedTimer = 0;
+      this.player.bathTimer = 0;
+      this.player.hp = 0;
+      this.keys = {};
+      this.mouse.downLeft = false;
+      this.mouse.downRight = false;
+      if (this.modalOpen) this.closeModal();
+      this.world.updatePlacementGhost(null);
+
+      // Drop ALL carried items (hotbar + bag + armor) into a PERMANENT Death Bag at death spot!
+      const droppedItems = [];
+      for (let i = 0; i < this.inv.hotbarSize; i++) {
+        if (this.inv.hotbar[i]) {
+          droppedItems.push(this.inv.hotbar[i]);
+          this.inv.hotbar[i] = null;
+        }
+      }
+      for (let i = 0; i < this.inv.bagSize; i++) {
+        if (this.inv.bag[i]) {
+          droppedItems.push(this.inv.bag[i]);
+          this.inv.bag[i] = null;
+        }
+      }
+      if (this.inv.equip.head) {
+        droppedItems.push(this.inv.equip.head);
+        this.inv.equip.head = null;
+      }
+      if (this.inv.equip.body) {
+        droppedItems.push(this.inv.equip.body);
+        this.inv.equip.body = null;
+      }
+
+      if (droppedItems.length > 0) {
+        this.spawnDeathBag(this.player.x, this.player.z, droppedItems, this.playerName);
+      }
+
+      this.world.spawnParticles(this.player.x, 1.0, this.player.z, 0xc41e18, 22, 5.2, 0.18);
+      this.world.spawnShockwaveRing(this.player.x, 0.2, this.player.z, 0xffd54f, 3.0, 0.45);
+      G.sound.playHit(true);
+
+      // Day: Respawn immediately at House! | Night: 10-second respawn lockout, then respawn at House!
+      if (this.isNight) {
+        this.player.deadRespawnTimer = 10.0;
+        if (this.player.mesh) this.player.mesh.visible = false;
+        if (this.ui) {
+          this.ui.pushNotice('夜間に倒れた！10秒後に家で復活します（物資は倒れた場所に残ります）', 'warn');
+          this.ui.renderAll();
+        }
+      } else {
+        if (this.ui) {
+          this.ui.pushNotice('倒された！家にリスポーンしました（物資は消えない遺品バッグに落ちています）', 'warn');
+        }
+        this.respawnPlayerAtHouse();
+      }
+    }
+
+    spawnDeathBag(x, z, items, ownerName, bagId, fromRemote) {
+      const id = bagId || 'bag_' + Math.random().toString(36).slice(2, 9);
+      const mesh = G.Voxels.createDeathBagMesh();
+      mesh.position.set(x, 0, z);
+      this.world.scene.add(mesh);
+      const entry = {
+        id,
+        ownerName: ownerName || this.playerName,
+        x,
+        z,
+        items: Array.isArray(items) ? items : [],
+        age: 0,
+        mesh,
+      };
+      this.deathBags.push(entry);
+      if (!fromRemote && this.net && this.net.isOnline()) {
+        this.net.sendAction('deathbag_spawn', {
+          id,
+          ownerName: entry.ownerName,
+          x: +x.toFixed(2),
+          z: +z.toFixed(2),
+          items: entry.items,
+        });
+      }
+      return entry;
+    }
+
+    findNearbyDeathBag(maxDist) {
+      let best = null;
+      let bestD = maxDist || 3.0;
+      for (const bag of this.deathBags) {
+        const d = Math.hypot(bag.x - this.player.x, bag.z - this.player.z);
+        if (d <= bestD) {
+          bestD = d;
+          best = bag;
+        }
+      }
+      return best;
+    }
+
+    tryLootDeathBag(bag) {
+      if (!bag) return false;
+      const remaining = [];
+      let recovered = 0;
+
+      for (let i = 0; i < bag.items.length; i++) {
+        const inst = bag.items[i];
+        if (!inst) continue;
+        const def = G.ITEMS[inst.id];
+        if (!def) continue;
+
+        // Auto re-equip armor if slot is empty
+        if (def.category === 'armor' && def.equipSlot && !this.inv.equip[def.equipSlot]) {
+          this.inv.equip[def.equipSlot] = inst;
+          recovered++;
+          continue;
+        }
+        const added = this.inv.addItem(inst.id, inst.count || 1, def.stackable ? null : inst);
+        if (added > 0) {
+          recovered++;
+          if (def.stackable && added < inst.count) {
+            inst.count -= added;
+            remaining.push(inst);
+          }
+        } else {
+          remaining.push(inst);
+        }
+      }
+
+      bag.items = remaining;
+      if (recovered > 0) {
+        G.sound.playPickup();
+        this.syncPlayerVisuals();
+        if (this.ui) {
+          this.ui.pushNotice(
+            remaining.length === 0
+              ? `遺品バッグから全 ${recovered} 個の物資を回収した！`
+              : `${recovered} 個の物資を回収した（残り ${remaining.length} 個はバッグに残留）`,
+            'good'
+          );
+          this.ui.renderAll();
+        }
+      } else if (this.ui) {
+        this.ui.pushNotice('インベントリに空きがありません！', 'warn');
+      }
+
+      if (bag.items.length === 0) {
+        const idx = this.deathBags.indexOf(bag);
+        if (idx !== -1) this.deathBags.splice(idx, 1);
+        this.world.scene.remove(bag.mesh);
+        if (this.net && this.net.isOnline()) {
+          this.net.sendAction('deathbag_remove', { id: bag.id });
+        }
+      }
+      return recovered > 0;
+    }
+
+    // --- Expedition Supply Airdrops (Distant High-Reward Crates!) ---
+    spawnAirdrop(x, z, dropId, fromRemote) {
+      const id = dropId || 'air_' + Math.random().toString(36).slice(2, 9);
+      const mesh = G.Voxels.createAirdropMesh();
+      mesh.position.set(x, 0, z);
+      this.world.scene.add(mesh);
+      const entry = { id, x, z, mesh };
+      this.airdrops.push(entry);
+      if (!fromRemote && this.net && this.net.isOnline()) {
+        this.net.sendAction('airdrop_spawn', { id, x: +x.toFixed(1), z: +z.toFixed(1) });
+      }
+      return entry;
+    }
+
+    findNearbyAirdrop(maxDist) {
+      let best = null;
+      let bestD = maxDist || 3.2;
+      for (const ad of this.airdrops) {
+        const d = Math.hypot(ad.x - this.player.x, ad.z - this.player.z);
+        if (d <= bestD) {
+          bestD = d;
+          best = ad;
+        }
+      }
+      return best;
+    }
+
+    tryOpenAirdrop(ad) {
+      if (!ad) return false;
+      const idx = this.airdrops.indexOf(ad);
+      if (idx !== -1) this.airdrops.splice(idx, 1);
+      this.world.scene.remove(ad.mesh);
+
+      G.sound.playLevelUp();
+      this.world.spawnShockwaveRing(ad.x, 0.2, ad.z, 0xffd54f, 4.0, 0.45);
+      this.world.spawnParticles(ad.x, 1.0, ad.z, 0xffe484, 24, 5.2, 0.2);
+
+      // Rich expedition rewards: materials + suppressor/attachments + ammo + rare weapon!
+      const scale = Math.max(1, 1 + (this.day - 1) * 0.45);
+      const rarePool = ['rifle', 'marksman', 'shotgun', 'crossbow', 'lmg', 'flamethrower', 'grenade_launcher'];
+      if (this.day >= 2) rarePool.push('rpg', 'railgun');
+      const wPick = rarePool[Math.floor(Math.random() * rarePool.length)];
+      const attPool = ['att_suppressor', 'att_dot_sight', 'att_tac_light', 'att_ext_mag', 'att_muzzle'];
+      const attPick = attPool[Math.floor(Math.random() * attPool.length)];
+
+      this.spawnDrop(wPick, 1, ad.x + 0.6, ad.z);
+      this.spawnDrop(attPick, 1, ad.x - 0.6, ad.z);
+      this.spawnDrop('scrap', Math.round(14 * scale), ad.x, ad.z + 0.7);
+      this.spawnDrop('electronics', Math.round(6 * scale), ad.x, ad.z - 0.7);
+      this.spawnDrop('gunpowder', Math.round(10 * scale), ad.x + 0.6, ad.z + 0.6);
+      this.spawnDrop('medkit', 2, ad.x - 0.6, ad.z - 0.6);
+      this.spawnDrop('ammo_rifle', Math.round(36 * scale), ad.x + 0.9, ad.z - 0.3);
+
+      if (this.ui) {
+        this.ui.pushNotice('補給物資（エアドロップ）を開封した！大量のレア物資が出現！', 'good');
+      }
+      if (this.net && this.net.isOnline()) {
+        this.net.sendAction('airdrop_open', { id: ad.id });
+      }
+      return true;
+    }
+
+    // --- Tactical Quick Ping ([Z] Key) ---
+    placeQuickPing(customLabel, customColor) {
+      let px = this.player.x;
+      let pz = this.player.z;
+      if (!customLabel) {
+        if (this.viewMode === 'fps') {
+          const fx = Math.sin(this.player.yaw);
+          const fz = Math.cos(this.player.yaw);
+          const obs = this.world.raycastObstacle(this.player.x, this.player.z, fx, fz, 40, this.player.y || 0, true);
+          const dist = obs ? obs.dist : 22;
+          px = this.player.x + fx * dist;
+          pz = this.player.z + fz * dist;
+        } else {
+          px = this.mouse.worldX;
+          pz = this.mouse.worldZ;
+        }
+      }
+      const label = customLabel || `${this.playerName} のピン`;
+      const color = customColor || 0x4cc9ff;
+      this.world.spawnPing(px, pz, label, color);
+      G.sound.playPing();
+      if (this.ui) {
+        this.ui.pushNotice(`📍 ${label} をマークした`, 'info');
+      }
+      if (this.net && this.net.isOnline()) {
+        this.net.sendAction('ping', { x: +px.toFixed(1), z: +pz.toFixed(1), label, color });
+      }
+    }
+
+    // --- Shootable Explosive Red Fuel Barrel! ---
+    explodeBarrel(prop, fromRemote) {
+      const idx = this.world.props.indexOf(prop);
+      if (idx === -1) return;
+      this.world.props.splice(idx, 1);
+      this.world.scene.remove(prop.mesh);
+
+      const bx = prop.x;
+      const bz = prop.z;
+      const blastR = 5.8;
+      G.sound.playExplosion();
+      this.world.addCameraShake(0.65);
+      this.world.triggerFlashLight(bx, 1.6, bz, 0xff6e24, 9.5, 0.34, 28);
+      this.world.spawnExplosionEffect(bx, bz, blastR, true);
+      this.emitNoise(bx, bz, 36, true);
+
+      if (!fromRemote && this.net && this.net.isOnline()) {
+        this.net.sendAction('barrel_explode', { id: prop.id, x: bx, z: bz });
+      }
+
+      // Blast all zombies in radius!
+      for (const z of this.zombies) {
+        if (z.dead) continue;
+        const d = Math.hypot(z.x - bx, z.z - bz);
+        if (d <= blastR + z.radius) {
+          const falloff = Math.max(0.35, 1 - d / (blastR + 1.2));
+          const nx = (z.x - bx) / (d || 1);
+          const nz = (z.z - bz) / (d || 1);
+          this.damageZombie(z, Math.round(280 * falloff), nx * 2.6, nz * 2.6, false, 'blast');
+        }
+      }
+      if (this.ui && !fromRemote) {
+        this.ui.pushNotice('赤いドラム缶が爆発した！', 'warn');
       }
     }
 
@@ -1068,19 +1604,47 @@ window.Game = window.Game || {};
     }
 
     handleInteract() {
-      // 0) Cure a nearby infected co-op ally with a Medkit!
+      // 0) Revive a nearby downed co-op ally!
+      const nearDowned = this.findNearbyDownedPeer(3.2);
+      if (nearDowned) {
+        this.tryReviveDownedPeer(nearDowned);
+        return;
+      }
+
+      // 1) Cure a nearby infected co-op ally with a Medkit!
       const nearInfected = this.findNearbyInfectedPeer(3.3);
       if (nearInfected) {
         this.tryCureInfectedPeer(nearInfected);
         return;
       }
 
-      // Check proximity to chest or workbench inside house
+      // 2) Recover permanent Death Bag (fallen loot)
+      const nearBag = this.findNearbyDeathBag(3.2);
+      if (nearBag) {
+        this.tryLootDeathBag(nearBag);
+        return;
+      }
+
+      // 3) Open nearby Expedition Supply Airdrop
+      const nearAir = this.findNearbyAirdrop(3.4);
+      if (nearAir) {
+        this.tryOpenAirdrop(nearAir);
+        return;
+      }
+
+      // 4) Check proximity to Chest, Bath or Workbench inside house
       if (this.player.insideHouse) {
         const cp = this.world.getChestWorldPos();
         const bp = this.world.getBenchWorldPos();
+        const bathP = this.world.getBathWorldPos();
         const dc = Math.hypot(this.player.x - cp.x, this.player.z - cp.z);
         const db = Math.hypot(this.player.x - bp.x, this.player.z - bp.z);
+        const dBath = Math.hypot(this.player.x - bathP.x, this.player.z - bathP.z);
+
+        if (dBath < 2.8 && dBath <= dc && dBath <= db) {
+          this.startBath();
+          return;
+        }
         if (db < 3.1 && db <= dc) {
           this.openModal('workbench');
           return;
@@ -1089,7 +1653,6 @@ window.Game = window.Game || {};
           this.openModal('chest');
           return;
         }
-        // Anywhere inside house opens closer station (right side = workbench, left side = chest)
         this.openModal(this.player.x >= 0 ? 'workbench' : 'chest');
         return;
       }
@@ -1214,10 +1777,9 @@ window.Game = window.Game || {};
         const nextDef = G.HOUSE_LEVELS[nextIdx];
         if (!this.inv.hasMaterials(nextDef.cost, includeChest)) break;
         this.inv.consumeMaterials(nextDef.cost, includeChest);
-        const hpGain = nextDef.maxHp - this.house.maxHp;
+        // House max HP is FIXED (does NOT increase via leveling — defend with outer structures & traps!)
         this.house.levelIndex = nextIdx;
         this.house.maxHp = nextDef.maxHp;
-        this.house.hp = Math.min(this.house.maxHp, this.house.hp + hpGain + Math.round(nextDef.maxHp * 0.08));
         gained++;
       }
 
@@ -1231,7 +1793,6 @@ window.Game = window.Game || {};
       this.world.buildHouse(this.house.levelIndex);
       this.world.setHouseRoofHidden(this.player.insideHouse);
 
-      // Keep existing perimeter walls cleanly aligned outside the expanded castle footprint!
       if (this.wallLevel > 0) {
         this.world.buildPerimeterWalls(this.wallLevel >= 20 ? 'stone_wall' : 'wood_wall', this.wallLevel);
       }
@@ -1239,7 +1800,7 @@ window.Game = window.Game || {};
       G.sound.playLevelUp();
       this.world.spawnParticles(0, 3.0, 0, 0xf0b040, 28, 6, 0.24);
       this.ui.pushNotice(
-        `拠点が Lv.${curDef.level}「${curDef.name}」に強化された！`,
+        `拠点が Lv.${curDef.level}「${curDef.name}」に拡張された！（チェスト${curDef.chestSlots}マス）`,
         'good'
       );
       this.net.sendAction('house_upgrade', {
@@ -1251,6 +1812,20 @@ window.Game = window.Game || {};
       this.saveGame(true);
       this.ui.renderAll();
       return true;
+    }
+
+    repairAllBase() {
+      let didAny = false;
+      if (this.house.hp < this.house.maxHp) {
+        if (this.repairHouse()) didAny = true;
+      }
+      if (this.wallLevel > 0) {
+        if (this.repairPerimeterWalls()) didAny = true;
+      }
+      if (!didAny && this.ui) {
+        this.ui.pushNotice('修理できる箇所がないか、素材が不足しています', 'info');
+      }
+      return didAny;
     }
 
     upgradeWall(steps) {
@@ -1412,7 +1987,7 @@ window.Game = window.Game || {};
             return;
           }
         }
-        if (!this.world.canPlaceStructure(gx, gz)) {
+        if (!this.world.canPlaceStructure(gx, gz, def.buildType)) {
           this.ui.pushNotice('ここには設置できません', 'warn');
           return;
         }
@@ -1551,9 +2126,11 @@ window.Game = window.Game || {};
                 ? 0.07
                 : 0.13;
       this.world.addCameraShake(shakeBase * (isAiming ? 0.68 : 1.15));
-      G.sound.playShoot(itemInst.id);
+      G.sound.playShoot(itemInst.id, !!stats.suppressed);
+      this.emitNoise(this.player.x, this.player.z, stats.noiseRange || 16, !stats.suppressed);
 
       const shotYaw = this.player.yaw + kickBeforeShot * (isAiming ? 0.55 : 0.85);
+      const playerY = this.player.y || 0;
       const muzzleX = this.player.x + Math.sin(shotYaw) * 0.95;
       const muzzleZ = this.player.z + Math.cos(shotYaw) * 0.95;
 
@@ -1572,13 +2149,13 @@ window.Game = window.Game || {};
       if (stats.special === 'flame') {
         const fx = Math.sin(shotYaw);
         const fz = Math.cos(shotYaw);
-        const flameObs = this.world.raycastObstacle(this.player.x, this.player.z, fx, fz, stats.range);
+        const flameObs = this.world.raycastObstacle(this.player.x, this.player.z, fx, fz, stats.range, playerY, true);
         const effRange = flameObs ? Math.max(0.25, flameObs.dist - 0.1) : stats.range;
 
         const lightDist = Math.min(2.0, effRange * 0.65);
         this.world.triggerFlashLight(
           this.player.x + fx * lightDist,
-          1.4,
+          playerY + 1.4,
           this.player.z + fz * lightDist,
           0xff7b29,
           4.2,
@@ -1587,7 +2164,7 @@ window.Game = window.Game || {};
         );
 
         // Per-particle wall-checked volumetric flame jet (NEVER penetrates walls or house!)
-        this.world.spawnFlameJet(this.player.x, this.player.z, 1.02, shotYaw, stats.range);
+        this.world.spawnFlameJet(this.player.x, this.player.z, playerY + 1.02, shotYaw, stats.range);
 
         // Hit & Ignite ONLY zombies with an unobstructed line-of-sight (no wall/house in between!)
         for (const z of this.zombies) {
@@ -1600,7 +2177,7 @@ window.Game = window.Game || {};
             const nz = vz / dist;
             const dot = nx * fx + nz * fz;
             if (dot >= 0.78) {
-              const targetObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+              const targetObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist, playerY, true);
               if (targetObs && targetObs.dist < dist - 0.05) continue; // Blocked by wall or house!
               this.damageZombie(z, stats.damage, fx * 0.25, fz * 0.25, false, 'flame');
               z.burnTimer = 4.2;
@@ -1620,7 +2197,7 @@ window.Game = window.Game || {};
               const nz = vz / dist;
               const dot = nx * fx + nz * fz;
               if (dot >= 0.78) {
-                const targetObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist);
+                const targetObs = this.world.raycastObstacle(this.player.x, this.player.z, nx, nz, dist, playerY, true);
                 if (targetObs && targetObs.dist < dist - 0.05) continue;
                 this.damageInfectedPeer(peer, stats.damage, fx * 0.3, fz * 0.3, 'flame');
               }
@@ -1628,9 +2205,11 @@ window.Game = window.Game || {};
           }
         }
 
-        // Damage blocking wall or house when roasting it directly!
+        // Damage blocking wall, barrel or house when roasting it directly!
         if (flameObs) {
-          if (flameObs.kind === 'wall' && flameObs.struct) {
+          if (flameObs.kind === 'barrel' && flameObs.prop) {
+            this.explodeBarrel(flameObs.prop, false);
+          } else if (flameObs.kind === 'wall' && flameObs.struct) {
             this.damageStructure(flameObs.struct, stats.damage, flameObs.x, flameObs.z);
           } else if (flameObs.kind === 'house') {
             this.damageHouse(stats.damage, flameObs.x, flameObs.z);
@@ -1642,8 +2221,8 @@ window.Game = window.Game || {};
         const flameStartZ = this.player.z + fz * flameStartDist;
         const flameEndX = this.player.x + fx * Math.max(flameStartDist + 0.1, effRange * 0.92);
         const flameEndZ = this.player.z + fz * Math.max(flameStartDist + 0.1, effRange * 0.92);
-        this.world.spawnTracer(flameStartX, 1.05, flameStartZ, flameEndX, 1.0, flameEndZ, 0xff8c29, 0.15, 0.1);
-        this.net.sendAction('tracer', { fx: flameStartX, fz: flameStartZ, tx: flameEndX, tz: flameEndZ, weaponId: itemInst.id });
+        this.world.spawnTracer(flameStartX, playerY + 1.05, flameStartZ, flameEndX, 1.0, flameEndZ, 0xff8c29, 0.15, 0.1);
+        this.net.sendAction('tracer', { fx: flameStartX, fz: flameStartZ, tx: flameEndX, tz: flameEndZ, weaponId: itemInst.id, suppressed: false });
 
         if (itemInst.ammo === 0) this.startReload();
         this.ui.renderAmmoPanel();
@@ -1660,8 +2239,8 @@ window.Game = window.Game || {};
         const aimDist = Math.hypot(this.mouse.worldX - this.player.x, this.mouse.worldZ - this.player.z);
         let impactDist = isRpg ? stats.range : Math.min(stats.range, Math.max(3.5, aimDist));
 
-        // Raycast against Walls, House & Props from player center so zero pass-through!
-        const obsHit = this.world.raycastObstacle(this.player.x, this.player.z, dx, dz, impactDist);
+        // Raycast against Walls, House & Props from player center (elevation aware!)
+        const obsHit = this.world.raycastObstacle(this.player.x, this.player.z, dx, dz, impactDist, playerY, true);
         if (obsHit && obsHit.dist < impactDist) {
           impactDist = obsHit.dist;
         }
@@ -1683,10 +2262,10 @@ window.Game = window.Game || {};
         const rktStartDist = Math.min(0.85, impactDist * 0.45);
         const rktStartX = this.player.x + dx * rktStartDist;
         const rktStartZ = this.player.z + dz * rktStartDist;
-        this.world.spawnMuzzleVfx(rktStartX, 1.08, rktStartZ, shotYaw, 0xff9d3b, true);
+        this.world.spawnMuzzleVfx(rktStartX, playerY + 1.08, rktStartZ, shotYaw, 0xff9d3b, true);
         this.world.spawnTracer(
           rktStartX,
-          1.08,
+          playerY + 1.08,
           rktStartZ,
           ix,
           0.9,
@@ -1695,9 +2274,13 @@ window.Game = window.Game || {};
           isRpg ? 0.16 : 0.1,
           0.22
         );
-        this.net.sendAction('tracer', { fx: rktStartX, fz: rktStartZ, tx: ix, tz: iz, weaponId: itemInst.id });
+        this.net.sendAction('tracer', { fx: rktStartX, fz: rktStartZ, tx: ix, tz: iz, weaponId: itemInst.id, suppressed: false });
 
         G.sound.playExplosion();
+        this.emitNoise(ix, iz, 42, true);
+        if (obsHit && obsHit.kind === 'barrel' && obsHit.prop) {
+          this.explodeBarrel(obsHit.prop, false);
+        }
         const blastR = stats.blastRadius || (isRpg ? 5.8 : 3.8);
         this.world.addCameraShake(isRpg ? 0.85 : 0.52);
         this.world.triggerFlashLight(ix, 1.8, iz, 0xff6e24, isRpg ? 9.5 : 6.5, 0.36, isRpg ? 26 : 18);
@@ -1793,8 +2376,8 @@ window.Game = window.Game || {};
         let endY = 1.05;
         let endZ = this.player.z + dz * stats.range;
 
-        // Raycast walls, house exterior walls & trucks from player center (never passes through walls!)
-        const obsHit = this.world.raycastObstacle(this.player.x, this.player.z, dx, dz, stats.range);
+        // Raycast walls, house exterior walls & trucks from player center (2F shoots over ground walls, Window Walls & 1F Watchtower let bullets pass!)
+        const obsHit = this.world.raycastObstacle(this.player.x, this.player.z, dx, dz, stats.range, playerY, true);
         const maxDist = obsHit ? Math.max(0.1, obsHit.dist - 0.04) : stats.range;
 
         // Find zombies & infected co-op allies hit along ray segment (strictly in front of any wall!)
@@ -1868,7 +2451,9 @@ window.Game = window.Game || {};
           endZ = obsHit.z;
           // Impact spark flash against surface
           this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, isRailgun ? 0x6ee2ff : 0xffe484, 5, 4.2, 0.1, true);
-          if (obsHit.kind === 'wall' && obsHit.struct) {
+          if (obsHit.kind === 'barrel' && obsHit.prop) {
+            this.explodeBarrel(obsHit.prop, false);
+          } else if (obsHit.kind === 'wall' && obsHit.struct) {
             this.damageStructure(obsHit.struct, stats.damage, obsHit.x, obsHit.z);
           } else if (obsHit.kind === 'house') {
             this.damageHouse(stats.damage, obsHit.x, obsHit.z);
@@ -1879,10 +2464,11 @@ window.Game = window.Game || {};
 
         const startDist = Math.min(0.9, maxDist * 0.5);
         const trStartX = this.player.x + dx * startDist;
+        const trStartY = playerY + 1.05;
         const trStartZ = this.player.z + dz * startDist;
         if (isRailgun && maxDist > 1.2) {
           const ringDist = Math.min(1.5, maxDist * 0.65);
-          this.world.spawnShockwaveRing(this.player.x + dx * ringDist, 0.95, this.player.z + dz * ringDist, 0x4cc9ff, 2.0, 0.22);
+          this.world.spawnShockwaveRing(this.player.x + dx * ringDist, playerY + 0.95, this.player.z + dz * ringDist, 0x4cc9ff, 2.0, 0.22);
         }
 
         const tracerCol = isRailgun
@@ -1894,7 +2480,7 @@ window.Game = window.Game || {};
               : 0xfff8cf;
         this.world.spawnTracer(
           trStartX,
-          1.05,
+          trStartY,
           trStartZ,
           endX,
           endY,
@@ -1903,7 +2489,14 @@ window.Game = window.Game || {};
           isRailgun ? 0.22 : 0.065,
           isRailgun ? 0.22 : 0.085
         );
-        this.net.sendAction('tracer', { fx: trStartX, fz: trStartZ, tx: endX, tz: endZ, weaponId: itemInst.id });
+        this.net.sendAction('tracer', {
+          fx: trStartX,
+          fz: trStartZ,
+          tx: endX,
+          tz: endZ,
+          weaponId: itemInst.id,
+          suppressed: !!stats.suppressed,
+        });
       }
 
       if (itemInst.ammo === 0) {
@@ -2089,26 +2682,137 @@ window.Game = window.Game || {};
       return this.net && this.net.isOnline() ? Math.max(1, this.net.peers.size + 1) : 1;
     }
 
-    // --- Waves & Zombie Spawning ---
+    // --- Endless Day (20m Stealth Expedition) <-> Night (10-Wave Siege) Cycle ---
+    spawnDayExpeditionContent() {
+      // Remove leftover distant roamers & old airdrops cleanly
+      for (let i = this.zombies.length - 1; i >= 0; i--) {
+        if (this.zombies[i].isRoamer) {
+          this.world.scene.remove(this.zombies[i].mesh);
+          this.zombies.splice(i, 1);
+        }
+      }
+      this.airdrops.forEach((ad) => this.world.scene.remove(ad.mesh));
+      this.airdrops = [];
+
+      // 1) Drop 2 Military Supply Airdrops into distant high-danger expedition zones (65..112m)!
+      for (let a = 0; a < 2; a++) {
+        const ang = (a === 0 ? 0 : Math.PI) + (Math.random() - 0.5) * 2.2;
+        const dist = 68 + Math.random() * 42;
+        this.spawnAirdrop(Math.cos(ang) * dist, Math.sin(ang) * dist);
+      }
+
+      // 2) Populate 42 Daytime Roaming Zombies outside base safe-zone (26..118m away)
+      // Roamers NEVER attack the house; they react to player Scent (Bath) & Sound (Gunfire)!
+      const roamerCount = Math.min(56, 38 + (this.day - 1) * 4);
+      for (let i = 0; i < roamerCount; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = 26 + Math.random() * 92;
+        const rx = Math.cos(ang) * dist;
+        const rz = Math.sin(ang) * dist;
+        let type = 'normal';
+        const r = Math.random();
+        if (dist > 70) {
+          if (r < 0.16) type = 'brute';
+          else if (r < 0.36) type = 'berserker';
+          else if (r < 0.55) type = 'dog';
+          else if (r < 0.74) type = 'fast';
+          else if (r < 0.88) type = 'crawler';
+        } else {
+          if (r < 0.12 && this.day >= 2) type = 'berserker';
+          else if (r < 0.28) type = 'fast';
+          else if (r < 0.48) type = 'crawler';
+        }
+        this.spawnZombie(type, { x: rx, z: rz, isRoamer: true });
+      }
+    }
+
+    startDay(dayNum) {
+      this.day = dayNum;
+      this.isNight = false;
+      this.wavePhase = 'day';
+      this.nightWaveInDay = 0;
+      this.dayTimeLeft = this.dayDuration;
+      this.duskWarned = false;
+      this.world.setNightMode(false);
+      this.world.setDuskFactor(0);
+
+      // Spending a day without bathing increases player scent!
+      if (dayNum > 1) {
+        this.player.daysWithoutBath = (this.player.daysWithoutBath || 0) + 1;
+      }
+
+      if (this.net.isHost()) {
+        this.world.spawnResourceNodes(170, 115);
+        this.spawnDayExpeditionContent();
+        this.saveGame(true);
+      }
+
+      if (this.ui) {
+        this.ui.pushNotice(
+          `☀ Day ${this.day} の朝！昼（20分）の間に遠征・採掘・建築をしよう（[G]で即夜襲）`,
+          'good'
+        );
+        this.ui.pushNotice('赤い光柱の補給物資（エアドロップ）が遠征エリアに投下された！', 'info');
+        if (this.player.daysWithoutBath >= 1) {
+          this.ui.pushNotice(
+            `未入浴 ${this.player.daysWithoutBath}日目！匂いでゾンビに気づかれやすい（家のお風呂で [E]）`,
+            'warn'
+          );
+        }
+        this.ui.renderWaveHUD();
+      }
+    }
+
+    startNight() {
+      if (this.wavePhase === 'night' || this.wavePhase === 'night_prep') return;
+      this.isNight = true;
+      this.wavePhase = 'night_prep';
+      this.nightWaveInDay = 0;
+      this.prepTimer = 4.0;
+      this.world.setNightMode(true);
+      this.world.setDuskFactor(0);
+      G.sound.playAlert();
+
+      // Clear far daytime roamers so night 10-wave siege spawns cleanly around the base
+      for (let i = this.zombies.length - 1; i >= 0; i--) {
+        const z = this.zombies[i];
+        if (z.isRoamer && Math.hypot(z.x, z.z) > 42) {
+          this.world.scene.remove(z.mesh);
+          this.zombies.splice(i, 1);
+        } else if (z.isRoamer) {
+          z.isRoamer = false;
+        }
+      }
+
+      if (this.ui) {
+        this.ui.pushNotice(
+          `🌙 Day ${this.day} 夜襲開始！10ウェーブ連続防衛を耐え抜け！（夜間死亡は10秒復活待ち）`,
+          'warn'
+        );
+        this.ui.renderWaveHUD();
+      }
+    }
+
+    // --- Waves & Zombie Spawning (10 Waves per Night!) ---
     startWave(waveNum) {
       this.wave = waveNum;
-      this.wavePhase = 'combat';
-      // Alternate Day & Night! Odd waves = Day, Even waves = Night
-      this.isNight = waveNum % 2 === 0;
-      this.world.setNightMode(this.isNight);
+      this.nightWaveInDay = Math.min(this.nightWavesPerNight, (this.nightWaveInDay || 0) + 1);
+      this.wavePhase = 'night';
+      this.isNight = true;
+      this.world.setNightMode(true);
+      this.world.setDuskFactor(0);
 
       const playerCount = this.getPlayerCount();
-      // Scale zombie horde size strongly with online player count so co-op stays challenging!
-      const coopCountMult = 1 + (playerCount - 1) * 0.65;
-      const baseCount = 6 + waveNum * 2.5 + waveNum * waveNum * 0.18;
+      const coopCountMult = 1 + (playerCount - 1) * 0.6;
+      const baseCount = 6 + waveNum * 2.1 + waveNum * waveNum * 0.12;
       const totalCount = Math.max(6, Math.round(baseCount * coopCountMult));
       this.spawnQueue = [];
 
-      const bruteChance = waveNum >= 4 ? Math.min(0.18, 0.07 + (waveNum - 4) * 0.022) : 0;
-      const berserkChance = waveNum >= 2 ? Math.min(0.18, 0.09 + (waveNum - 2) * 0.018) : 0;
-      const dogChance = waveNum >= 3 ? Math.min(0.20, 0.10 + (waveNum - 3) * 0.02) : 0;
-      const fastChance = waveNum >= 2 ? Math.min(0.28, 0.15 + (waveNum - 2) * 0.025) : 0;
-      const crawlerChance = Math.min(0.22, 0.18 + (waveNum - 1) * 0.008);
+      const bruteChance = waveNum >= 4 ? Math.min(0.18, 0.07 + (waveNum - 4) * 0.02) : 0;
+      const berserkChance = waveNum >= 2 ? Math.min(0.18, 0.09 + (waveNum - 2) * 0.016) : 0;
+      const dogChance = waveNum >= 3 ? Math.min(0.20, 0.10 + (waveNum - 3) * 0.018) : 0;
+      const fastChance = waveNum >= 2 ? Math.min(0.28, 0.15 + (waveNum - 2) * 0.022) : 0;
+      const crawlerChance = Math.min(0.22, 0.16 + (waveNum - 1) * 0.008);
 
       for (let i = 0; i < totalCount; i++) {
         const r = Math.random();
@@ -2122,12 +2826,11 @@ window.Game = window.Game || {};
         this.spawnQueue.push(type);
       }
 
-      // Boss spawn smoothly starting from Wave 4 (every 3 waves: 4, 7, 10...) + extra bosses in larger co-op!
-      if (waveNum >= 4 && (waveNum - 4) % 3 === 0) {
-        const baseBoss = waveNum >= 10 ? 2 : 1;
-        const extraCoopBoss = playerCount >= 6 ? 2 : playerCount >= 3 ? 1 : 0;
-        const bossCount = baseBoss + extraCoopBoss;
-        for (let b = 0; b < bossCount; b++) {
+      // Boss spawn on Night Wave 5/10 and 10/10!
+      if (this.nightWaveInDay === 5 || this.nightWaveInDay === 10) {
+        const baseBoss = this.nightWaveInDay === 10 ? 2 : 1;
+        const extraCoopBoss = playerCount >= 5 ? 1 : 0;
+        for (let b = 0; b < baseBoss + extraCoopBoss; b++) {
           this.spawnQueue.push('boss');
         }
       }
@@ -2135,30 +2838,27 @@ window.Game = window.Game || {};
       this.spawnTimer = 0.65;
       const coopTag = playerCount > 1 ? `・${playerCount}人協力` : '';
       this.ui.pushNotice(
-        `ウェーブ ${waveNum} 開始！（${this.isNight ? '夜襲・視野制限' : '昼戦'}${coopTag}・敵 ${this.spawnQueue.length}体）`,
-        this.isNight ? 'warn' : 'info'
+        `夜襲 Wave ${this.nightWaveInDay}/${this.nightWavesPerNight}（通算W${waveNum}${coopTag}・敵${this.spawnQueue.length}体）`,
+        'warn'
       );
-      if (this.isNight) {
-        this.ui.pushNotice('夜は自分の視野内しか見えません！周囲を照らして警戒せよ', 'warn');
-      }
       this.ui.renderWaveHUD();
     }
 
-    spawnZombie(typeId) {
+    spawnZombie(typeId, opts) {
       const def = G.ZOMBIE_TYPES[typeId] || G.ZOMBIE_TYPES.normal;
-      const w = Math.max(1, this.wave);
+      const isRoamer = !!(opts && opts.isRoamer);
+      const w = Math.max(1, isRoamer ? (this.day - 1) * 4 + 1 : this.wave);
       const playerCount = this.getPlayerCount();
-      // Gentle early waves (Wave 1-5), scaling strongly into high waves + co-op HP scaling!
       const coopHpMult = 1 + (playerCount - 1) * 0.25;
-      const waveScaleHp = (1 + (w - 1) * 0.12 + Math.pow(Math.max(0, w - 3), 1.72) * 0.055) * coopHpMult;
-      const waveScaleDmg = 1 + (w - 1) * 0.06 + Math.pow(Math.max(0, w - 4), 1.48) * 0.032;
-      const waveScaleHouseDmg = 1 + (w - 1) * 0.08 + Math.pow(Math.max(0, w - 3), 1.65) * 0.05;
-      const waveScaleSpd = Math.min(1.48, 1 + (w - 1) * 0.018);
+      const waveScaleHp = (1 + (w - 1) * 0.12 + Math.pow(Math.max(0, w - 3), 1.65) * 0.048) * coopHpMult;
+      const waveScaleDmg = 1 + (w - 1) * 0.06 + Math.pow(Math.max(0, w - 4), 1.42) * 0.03;
+      const waveScaleHouseDmg = 1 + (w - 1) * 0.08 + Math.pow(Math.max(0, w - 3), 1.55) * 0.045;
+      const waveScaleSpd = Math.min(1.48, 1 + (w - 1) * 0.016);
 
       const angle = Math.random() * Math.PI * 2;
       const dist = 34 + Math.random() * 14;
-      const x = Math.cos(angle) * dist;
-      const z = Math.sin(angle) * dist;
+      const x = opts && opts.x !== undefined ? opts.x : Math.cos(angle) * dist;
+      const z = opts && opts.z !== undefined ? opts.z : Math.sin(angle) * dist;
 
       const zid = 'z' + this.nextZombieId++;
       const mesh = G.Voxels.createZombieMesh(def, zid);
@@ -2170,6 +2870,15 @@ window.Game = window.Game || {};
         id: zid,
         typeId,
         gait: mesh.userData.gait,
+        isRoamer,
+        homeX: x,
+        homeZ: z,
+        wanderX: x,
+        wanderZ: z,
+        wanderTimer: 1 + Math.random() * 4,
+        alertTimer: 0,
+        noiseTargetX: 0,
+        noiseTargetZ: 0,
         def,
         name: def.name,
         isBoss: !!def.isBoss,
@@ -2177,7 +2886,7 @@ window.Game = window.Game || {};
         z,
         vx: 0,
         vz: 0,
-        yaw: 0,
+        yaw: Math.random() * Math.PI * 2,
         hp: maxHp,
         maxHp,
         speed: def.speed * waveScaleSpd,
@@ -2379,6 +3088,7 @@ window.Game = window.Game || {};
           'att_tac_light',
           'att_ext_mag',
           'att_muzzle',
+          'att_suppressor',
         ];
         if (this.wave >= 2) pool.push('rifle');
         if (this.wave >= 3) pool.push('marksman', 'crossbow');
@@ -2628,7 +3338,7 @@ window.Game = window.Game || {};
         }
       }
 
-      // 2) Player movement & aiming (or Respawn Wait / Infected Zombie AI!)
+      // 2) Player movement & aiming (or Respawn Wait / Downed Crawl / Infected Zombie AI!)
       const activeSel = this.inv.getSelectedItem();
       const activeDef = activeSel ? G.ITEMS[activeSel.id] : null;
       const holdingGun = !!(activeDef && activeDef.weaponType === 'gun');
@@ -2636,9 +3346,52 @@ window.Game = window.Game || {};
         holdingGun &&
         !this.modalOpen &&
         !this.player.infected &&
+        !this.player.downed &&
+        this.player.bathTimer <= 0 &&
         this.player.deadRespawnTimer <= 0 &&
         this.player.reloadTimer <= 0 &&
         !!this.mouse.downRight;
+
+      // Bath progress timer (inside house)
+      if (this.player.bathTimer > 0) {
+        this.player.bathTimer -= dt;
+        if (Math.random() < dt * 10) {
+          this.world.spawnParticles(
+            this.player.x + (Math.random() - 0.5) * 0.6,
+            1.1,
+            this.player.z + (Math.random() - 0.5) * 0.6,
+            0xc8f4ff,
+            1,
+            1.6,
+            0.14
+          );
+        }
+        const bathPos = this.world.getBathWorldPos();
+        if (Math.hypot(this.player.x - bathPos.x, this.player.z - bathPos.z) > 2.2) {
+          this.player.bathTimer = 0;
+          if (this.ui) this.ui.pushNotice('お風呂から離れたため入浴を中断した', 'info');
+        } else if (this.player.bathTimer <= 0) {
+          this.finishBath();
+        }
+      }
+
+      // Stench cloud particles when unwashed for 3+ days!
+      if (
+        this.player.deadRespawnTimer <= 0 &&
+        !this.player.downed &&
+        (this.player.daysWithoutBath || 0) >= 3 &&
+        Math.random() < dt * 4.5
+      ) {
+        this.world.spawnParticles(
+          this.player.x + (Math.random() - 0.5) * 0.5,
+          (this.player.y || 0) + 1.15,
+          this.player.z + (Math.random() - 0.5) * 0.5,
+          0x8fb83d,
+          1,
+          0.9,
+          0.11
+        );
+      }
 
       if (this.player.deadRespawnTimer > 0) {
         this.player.moving = false;
@@ -2646,6 +3399,41 @@ window.Game = window.Game || {};
         this.world.updatePlacementGhost(null);
         if (this.player.deadRespawnTimer <= 0) {
           this.respawnPlayerAtHouse();
+        }
+      } else if (this.player.downed) {
+        // Online Co-op Downed State: slow crawl for 30s waiting for ally [E] revive!
+        this.player.downedTimer -= dt;
+        this.world.updatePlacementGhost(null);
+        if (this.player.downedTimer <= 0) {
+          this.handlePlayerDeath();
+        } else {
+          let mx = 0;
+          let mz = 0;
+          if (this.viewMode === 'fps') {
+            let fwd = 0;
+            let strafe = 0;
+            if (this.keys['KeyW']) fwd += 1;
+            if (this.keys['KeyS']) fwd -= 1;
+            if (this.keys['KeyD']) strafe += 1;
+            if (this.keys['KeyA']) strafe -= 1;
+            const fx = Math.sin(this.player.yaw);
+            const fz = Math.cos(this.player.yaw);
+            mx = fx * fwd + -fz * strafe;
+            mz = fz * fwd + fx * strafe;
+          } else {
+            if (this.keys['KeyW'] || this.keys['ArrowUp']) mz -= 1;
+            if (this.keys['KeyS'] || this.keys['ArrowDown']) mz += 1;
+            if (this.keys['KeyA'] || this.keys['ArrowLeft']) mx -= 1;
+            if (this.keys['KeyD'] || this.keys['ArrowRight']) mx += 1;
+          }
+          const len = Math.hypot(mx, mz);
+          this.player.moving = len > 0;
+          if (len > 0) {
+            this.player.x += (mx / len) * 1.65 * dt;
+            this.player.z += (mz / len) * 1.65 * dt;
+            this.player.walkPhase += dt * 4.5;
+          }
+          this.world.resolveEntityCollision(this.player, this.player.radius, true);
         }
       } else if (this.player.infected) {
         // Safety: if co-op allies disconnected and player is now solo (and not ?infect=1), clear infection immediately
@@ -2692,15 +3480,31 @@ window.Game = window.Game || {};
           if (this.keys['KeyD'] || this.keys['ArrowRight']) mx += 1;
         }
 
-        const moveSpeed = this.player.speed * (this.player.isAiming ? 0.56 : 1.0);
         const len = Math.hypot(mx, mz);
+        const wantsSprint =
+          len > 0 &&
+          !this.player.isAiming &&
+          (this.keys['ShiftLeft'] || this.keys['ShiftRight']) &&
+          (this.player.stamina || 0) > 2;
+        if (wantsSprint) {
+          this.player.stamina = Math.max(0, (this.player.stamina || 0) - 26 * dt);
+        } else {
+          this.player.stamina = Math.min(this.player.maxStamina || 100, (this.player.stamina || 0) + 21 * dt);
+        }
+
+        const moveSpeed =
+          this.player.speed * (this.player.isAiming ? 0.56 : wantsSprint ? 1.48 : 1.0);
         this.player.moving = len > 0;
         if (len > 0) {
           mx /= len;
           mz /= len;
           this.player.x += mx * moveSpeed * dt;
           this.player.z += mz * moveSpeed * dt;
-          this.player.walkPhase += dt * (this.player.isAiming ? 6.4 : 11);
+          this.player.walkPhase += dt * (this.player.isAiming ? 6.4 : wantsSprint ? 15.5 : 11);
+          // Sprinting generates slight footstep noise that nearby roamers can hear
+          if (wantsSprint && Math.random() < dt * 2.5) {
+            this.emitNoise(this.player.x, this.player.z, 11, false);
+          }
         } else {
           this.player.walkPhase = 0;
         }
@@ -2739,14 +3543,15 @@ window.Game = window.Game || {};
             this.world.structures.filter((s) => s.itemId === sel.id).length < bDef.maxPlaced;
           const valid =
             underCap &&
-            Math.hypot(gx - this.player.x, gz - this.player.z) <= 11 &&
-            this.world.canPlaceStructure(gx, gz);
+            Math.hypot(gx - this.player.x, gz - this.player.z) <= 13 &&
+            this.world.canPlaceStructure(gx, gz, bDef.buildType);
           this.world.updatePlacementGhost(bDef.buildType, gx, gz, this.buildRotY, valid);
         } else {
           this.world.updatePlacementGhost(null);
         }
       } else {
         this.player.moving = false;
+        this.player.stamina = Math.min(this.player.maxStamina || 100, (this.player.stamina || 0) + 18 * dt);
       }
 
       // Optional test dummy respawn countdown (only active when ?infect_ally=1)
@@ -2822,7 +3627,9 @@ window.Game = window.Game || {};
       // Animate player mesh (hide own 3rd-person body in FPS mode so camera never clips head!)
       const pm = this.player.mesh;
       pm.visible = this.player.deadRespawnTimer <= 0 && this.viewMode !== 'fps';
-      pm.position.set(this.player.x, 0, this.player.z);
+      const playerElevY = this.player.y || 0;
+      pm.position.set(this.player.x, this.player.downed ? Math.max(0, playerElevY) - 0.42 : playerElevY, this.player.z);
+      pm.rotation.x = this.player.downed ? 1.15 : 0;
       pm.rotation.y = this.player.yaw + (this.player.recoilKickYaw || 0);
       const swingLeg = Math.sin(this.player.walkPhase) * 0.45;
       pm.userData.legL.rotation.x = swingLeg;
@@ -2845,9 +3652,26 @@ window.Game = window.Game || {};
       pm.userData.weaponHolder.rotation.x = -rc * 0.32;
       pm.userData.armR.rotation.x = -rc * 0.18;
 
-      // 3) Wave progression & spawning (Authoritative host only when online)
+      // 3) Endless Day (20m) <-> Night (10-Wave Siege) progression (Authoritative host only when online)
       if (this.net.isHost()) {
-        if (this.wavePhase === 'prep') {
+        if (this.wavePhase === 'day') {
+          this.dayTimeLeft = Math.max(0, this.dayTimeLeft - dt);
+          if (this.dayTimeLeft <= 120) {
+            this.world.setDuskFactor((120 - this.dayTimeLeft) / 120);
+            if (!this.duskWarned) {
+              this.duskWarned = true;
+              G.sound.playAlert();
+              if (this.ui) {
+                this.ui.pushNotice('🌇 日没まであと2分！拠点に戻って夜襲（10ウェーブ）に備えよう！', 'warn');
+              }
+            }
+          } else {
+            this.world.setDuskFactor(0);
+          }
+          if (this.dayTimeLeft <= 0) {
+            this.startNight();
+          }
+        } else if (this.wavePhase === 'night_prep' || this.wavePhase === 'prep') {
           this.prepTimer -= dt;
           if (this.prepTimer <= 0) {
             this.startWave(this.wave);
@@ -2859,24 +3683,34 @@ window.Game = window.Game || {};
               const typeId = this.spawnQueue.shift();
               this.spawnZombie(typeId);
               const pCnt = this.getPlayerCount();
-              const baseInterval = Math.max(0.42, 1.65 - this.wave * 0.06);
+              const baseInterval = Math.max(0.38, 1.55 - this.wave * 0.05);
               this.spawnTimer = Math.max(0.14, baseInterval / (1 + (pCnt - 1) * 0.48));
             }
-          } else if (this.zombies.length === 0) {
-            // Wave cleared! 3 minutes (180s) prep time between waves ([G] to start immediately)
-            this.score += this.wave * 300;
-            this.ui.pushNotice(
-              `ウェーブ ${this.wave} クリア！準備時間 3分（[G]で即開始）`,
-              'good'
-            );
+          } else if (!this.zombies.some((z) => !z.dead && !z.isRoamer)) {
+            // Night wave cleared!
+            this.score += this.wave * 320;
+            const clearedNightWave = this.nightWaveInDay;
             this.wave++;
-            this.wavePhase = 'prep';
-            this.prepTimer = 180.0;
-            // Replenish abundant trees, rocks & ore veins between waves
-            this.world.spawnResourceNodes(62, 44);
-            // Auto-save progress on every wave clear!
-            this.saveGame(true);
-            this.ui.pushNotice('進捗をオートセーブしました', 'info');
+            if (clearedNightWave >= this.nightWavesPerNight) {
+              // Survived all 10 waves of this night -> Sunrise! Day +1!
+              this.score += this.day * 1500;
+              if (this.ui) {
+                this.ui.pushNotice(
+                  `🌅 Day ${this.day} の夜襲（全10ウェーブ）を耐え抜いた！！朝が来た！`,
+                  'good'
+                );
+              }
+              this.startDay(this.day + 1);
+            } else {
+              this.wavePhase = 'night_prep';
+              this.prepTimer = 5.0;
+              if (this.ui) {
+                this.ui.pushNotice(
+                  `夜襲 Wave ${clearedNightWave}/${this.nightWavesPerNight} クリア！ 5秒後に次のウェーブ...`,
+                  'good'
+                );
+              }
+            }
           }
         }
 
@@ -2895,7 +3729,7 @@ window.Game = window.Game || {};
         this.updateGuestZombies(dt);
       }
 
-      // 6) Update Loot Drops animation & auto-despawn ANY uncollected drop after 60 seconds (1 minute)!
+      // 6) Update Loot Drops animation & auto-despawn normal drops after 60s
       for (let i = this.drops.length - 1; i >= 0; i--) {
         const d = this.drops[i];
         d.age += dt;
@@ -2916,6 +3750,23 @@ window.Game = window.Game || {};
         d.mesh.userData.ring.scale.set(pulse, pulse, 1);
       }
 
+      // 6.5) Animate Permanent Death Bags (NEVER despawn!) & Expedition Airdrops
+      const nowPulse = performance.now() * 0.003;
+      for (let i = 0; i < this.deathBags.length; i++) {
+        const bag = this.deathBags[i];
+        bag.age += dt;
+        if (bag.mesh && bag.mesh.userData.ring) {
+          const p = 1 + Math.sin(nowPulse * 1.6 + i) * 0.14;
+          bag.mesh.userData.ring.scale.set(p, p, 1);
+        }
+      }
+      for (let i = 0; i < this.airdrops.length; i++) {
+        const ad = this.airdrops[i];
+        if (ad.mesh && ad.mesh.userData.beacon) {
+          ad.mesh.userData.beacon.material.opacity = 0.18 + Math.sin(nowPulse + i) * 0.09;
+        }
+      }
+
       // 7) Update Online Co-op Sync & Peer Interpolation
       this.net.update(dt);
 
@@ -2932,7 +3783,7 @@ window.Game = window.Game || {};
           : 0;
       this.world.update(
         dt,
-        { x: this.player.x, z: this.player.z },
+        { x: this.player.x, y: this.player.y || 0, z: this.player.z },
         this.player.yaw + (this.viewMode === 'fps' ? (this.player.recoilKickYaw || 0) * 0.35 : 0),
         this.inv.hasHelmetLight(),
         this.inv.hasWeaponLight(),
@@ -2940,6 +3791,7 @@ window.Game = window.Game || {};
           isFps: this.viewMode === 'fps',
           pitch: (this.player.pitch || 0) + (this.player.recoilPitch || 0),
           isAiming: this.player.isAiming,
+          downed: !!this.player.downed,
           zoomFov,
           recoilAmount: this.player.recoilAmount || 0,
           swingTimer: this.player.swingTimer || 0,
@@ -2947,15 +3799,16 @@ window.Game = window.Game || {};
           walkPhase: this.player.walkPhase || 0,
           moving: !!this.player.moving,
           muzzleVisible: this.player.muzzleTimer > 0 && holdingGun,
-          hideHands: this.player.infected || this.player.deadRespawnTimer > 0 || !activeSel,
+          hideHands: this.player.infected || this.player.downed || this.player.deadRespawnTimer > 0 || !activeSel,
         }
       );
 
-      // 8.5) Hide zombies outside the player's field of view at night!
+      // 8.5) Hide zombies outside distance cull (62m) or outside player's field of view at night!
       for (let i = 0; i < this.zombies.length; i++) {
         const z = this.zombies[i];
         if (!z.mesh) continue;
-        z.mesh.visible = this.world.isPointInNightVision(z.x, z.z, z.radius * 0.8);
+        const distP = Math.hypot(z.x - this.player.x, z.z - this.player.z);
+        z.mesh.visible = distP < 62 && this.world.isPointInNightVision(z.x, z.z, z.radius * 0.8);
       }
 
       // 9) Update HUD & Prompts
@@ -3096,11 +3949,14 @@ window.Game = window.Game || {};
       }
     }
 
-    // --- Online Co-op Initial Join Sync (Existing Chest, Structures & Drops) ---
+    // --- Online Co-op Initial Join Sync (Existing Chest, Structures, Drops, Airdrops & Death Bags) ---
     buildInitSyncData() {
       return {
         chest: this.inv.chest,
         wallLevel: this.wallLevel || 0,
+        day: this.day || 1,
+        dayTimeLeft: Math.round(this.dayTimeLeft || 0),
+        nightWaveInDay: this.nightWaveInDay || 0,
         structures: this.world.structures.map((s) => ({
           itemId: s.itemId,
           x: s.x,
@@ -3117,6 +3973,14 @@ window.Game = window.Game || {};
           x: d.x,
           z: d.z,
         })),
+        airdrops: this.airdrops.map((a) => ({ id: a.id, x: a.x, z: a.z })),
+        deathBags: this.deathBags.map((b) => ({
+          id: b.id,
+          ownerName: b.ownerName,
+          x: b.x,
+          z: b.z,
+          items: b.items,
+        })),
       };
     }
 
@@ -3126,6 +3990,9 @@ window.Game = window.Game || {};
         this.inv.chest = init.chest;
       }
       if (init.wallLevel) this.wallLevel = init.wallLevel;
+      if (init.day) this.day = init.day;
+      if (init.dayTimeLeft !== undefined) this.dayTimeLeft = init.dayTimeLeft;
+      if (init.nightWaveInDay !== undefined) this.nightWaveInDay = init.nightWaveInDay;
       if (Array.isArray(init.structures)) {
         init.structures.forEach((s) => {
           const st = this.world.placeStructure(s.itemId, s.x, s.z, s.rotY, s.wallLevel || 0);
@@ -3138,6 +4005,20 @@ window.Game = window.Game || {};
       if (Array.isArray(init.drops)) {
         init.drops.forEach((d) => {
           this.spawnDrop(d.itemId, d.count, d.x, d.z, d.id, true);
+        });
+      }
+      if (Array.isArray(init.airdrops)) {
+        init.airdrops.forEach((a) => {
+          if (!this.airdrops.some((ex) => ex.id === a.id)) {
+            this.spawnAirdrop(a.x, a.z, a.id, true);
+          }
+        });
+      }
+      if (Array.isArray(init.deathBags)) {
+        init.deathBags.forEach((b) => {
+          if (!this.deathBags.some((ex) => ex.id === b.id)) {
+            this.spawnDeathBag(b.x, b.z, b.items, b.ownerName, b.id, true);
+          }
         });
       }
     }
@@ -3157,10 +4038,27 @@ window.Game = window.Game || {};
         brute: 'b',
         boss: 'B',
       };
+      // Collect active player coordinates to filter far-away sleeping roamers out of snapshots
+      const pCoords = [{ x: this.player.x, z: this.player.z }];
+      if (this.net && this.net.peers.size > 0) {
+        for (const peer of this.net.peers.values()) {
+          pCoords.push({ x: peer.x, z: peer.z });
+        }
+      }
       const zList = [];
       for (let i = 0; i < this.zombies.length; i++) {
         const z = this.zombies[i];
         if (z.dead) continue;
+        if (z.isRoamer) {
+          let nearAny = false;
+          for (let pi = 0; pi < pCoords.length; pi++) {
+            if (Math.hypot(z.x - pCoords[pi].x, z.z - pCoords[pi].z) <= 58) {
+              nearAny = true;
+              break;
+            }
+          }
+          if (!nearAny) continue;
+        }
         // Compact tuple: [id, typeCode, x*10, z*10, vx*10, vz*10, yaw*100, hp, maxHp]
         zList.push([
           z.id,
@@ -3175,10 +4073,14 @@ window.Game = window.Game || {};
         ]);
       }
       return {
-        v: 2,
+        v: 3,
+        dy: this.day || 1,
+        dt: Math.round(this.dayTimeLeft || 0),
+        nw: this.nightWaveInDay || 0,
+        dk: Math.round((this.world.duskFactor || 0) * 100),
         w: this.wave,
         n: this.isNight ? 1 : 0,
-        p: this.wavePhase === 'prep' ? 0 : 1,
+        p: this.wavePhase === 'day' ? 0 : this.wavePhase === 'night_prep' ? 1 : 2,
         pt: Math.round(this.prepTimer * 10),
         rq: this.spawnQueue.length,
         hl: this.house.levelIndex,
@@ -3199,11 +4101,25 @@ window.Game = window.Game || {};
         b: 'brute',
         B: 'boss',
       };
-      const isV2 = data.v === 2;
+      const isV2 = data.v === 2 || data.v === 3;
+      if (data.v === 3) {
+        if (data.dy && data.dy > (this.day || 1)) {
+          this.player.daysWithoutBath = (this.player.daysWithoutBath || 0) + (data.dy - (this.day || 1));
+          if (this.ui) {
+            this.ui.pushNotice(`☀ Day ${data.dy} の朝が来た！`, 'good');
+          }
+        }
+        this.day = data.dy || 1;
+        this.dayTimeLeft = data.dt || 0;
+        this.nightWaveInDay = data.nw || 0;
+        this.world.setDuskFactor((data.dk || 0) / 100);
+        this.wavePhase = data.p === 0 ? 'day' : data.p === 1 ? 'night_prep' : 'night';
+      } else {
+        this.wavePhase = isV2 ? (data.p === 0 ? 'night_prep' : 'night') : data.wavePhase;
+      }
       this.wave = isV2 ? data.w : data.wave;
       this.isNight = isV2 ? !!data.n : !!data.isNight;
       this.world.setNightMode(this.isNight);
-      this.wavePhase = isV2 ? (data.p === 0 ? 'prep' : 'combat') : data.wavePhase;
       this.prepTimer = isV2 ? (data.pt || 0) / 10 : (data.prepTimer || 0);
       const remQueue = isV2 ? (data.rq || 0) : (data.remQueue || 0);
       if (this.spawnQueue.length !== remQueue) {
@@ -3406,7 +4322,7 @@ window.Game = window.Game || {};
       if (!payload) return;
       if (action === 'tracer') {
         this.world.spawnTracer(payload.fx, 1.05, payload.fz, payload.tx, 1.05, payload.tz, 0x9bdcff);
-        G.sound.playShoot(payload.weaponId || 'handgun');
+        G.sound.playShoot(payload.weaponId || 'handgun', !!payload.suppressed);
       } else if (action === 'damage_zombie' && this.net.isHost()) {
         const z = this.zombies.find((item) => item.id === payload.id);
         if (z) this.damageZombie(z, payload.amount, payload.kx, payload.kz, true);
@@ -3494,6 +4410,39 @@ window.Game = window.Game || {};
         if (st) this.damageStructure(st, payload.dmg || 10, payload.x, payload.z, true);
       } else if (action === 'damage_house' && this.net.isHost()) {
         this.damageHouse(payload.dmg || 10, payload.x || 0, payload.z || 0, true);
+      } else if (action === 'ping') {
+        this.world.spawnPing(payload.x, payload.z, payload.label || 'ピン', payload.color || 0x45d4ff, 12.0);
+        G.sound.playPing();
+        if (this.ui) this.ui.pushNotice(`📍 ${payload.label || '仲間がピンを立てた'}`, 'info');
+      } else if (action === 'revive_peer') {
+        if (this.net.clientId && payload.targetId === this.net.clientId && this.state === 'playing') {
+          this.receiveRevive(payload.healerName || '仲間');
+        }
+      } else if (action === 'noise' && this.net.isHost()) {
+        this.alertZombiesByNoise(payload.x, payload.z, payload.r || 16);
+      } else if (action === 'barrel_explode') {
+        const bp = this.world.props.find((p) => p.explosive && Math.hypot(p.x - payload.x, p.z - payload.z) < 2);
+        if (bp) this.explodeBarrel(bp, true);
+      } else if (action === 'airdrop_spawn') {
+        if (!this.airdrops.some((a) => a.id === payload.id)) {
+          this.spawnAirdrop(payload.x, payload.z, payload.id, true);
+        }
+      } else if (action === 'airdrop_open') {
+        const idx = this.airdrops.findIndex((a) => a.id === payload.id);
+        if (idx !== -1) {
+          this.world.scene.remove(this.airdrops[idx].mesh);
+          this.airdrops.splice(idx, 1);
+        }
+      } else if (action === 'deathbag_spawn') {
+        if (!this.deathBags.some((b) => b.id === payload.id)) {
+          this.spawnDeathBag(payload.x, payload.z, payload.items, payload.ownerName, payload.id, true);
+        }
+      } else if (action === 'deathbag_remove') {
+        const idx = this.deathBags.findIndex((b) => b.id === payload.id);
+        if (idx !== -1) {
+          this.world.scene.remove(this.deathBags[idx].mesh);
+          this.deathBags.splice(idx, 1);
+        }
       }
     }
 
@@ -3564,12 +4513,79 @@ window.Game = window.Game || {};
               }
             }
           }
+        } else if (s.type === 'shock_trap') {
+          // Electric Shock Trap: periodic AoE shock + 1.7s stun when zombies approach!
+          if (s.cooldown > 0) s.cooldown -= dt;
+          if (s.cooldown <= 0) {
+            const def = G.ITEMS[s.itemId];
+            const rad = (def && def.radius) || 3.4;
+            let hitAny = false;
+            for (const z of this.zombies) {
+              if (z.dead) continue;
+              if (Math.hypot(z.x - s.x, z.z - s.z) <= rad + z.radius) {
+                hitAny = true;
+                this.damageZombie(z, (def && def.damage) || 36, 0, 0, false, 'plasma');
+                z.rootTimer = Math.max(z.rootTimer || 0, z.isBoss ? 0.55 : (def && def.stunTime) || 1.7);
+              }
+            }
+            if (hitAny) {
+              s.cooldown = (def && def.cooldown) || 2.6;
+              s.hp -= 16;
+              G.sound.playShock();
+              this.world.spawnShockwaveRing(s.x, 0.25, s.z, 0x4de6ff, rad, 0.32);
+              this.world.spawnParticles(s.x, 0.65, s.z, 0x6ee2ff, 12, 4.2, 0.14);
+            }
+          }
+        } else if (s.type === 'flame_trap') {
+          // Flame Trap: bursts into fire & applies Burn DoT when zombies step near!
+          if (s.cooldown > 0) s.cooldown -= dt;
+          if (s.cooldown <= 0) {
+            const def = G.ITEMS[s.itemId];
+            const rad = (def && def.radius) || 3.2;
+            let hitAny = false;
+            for (const z of this.zombies) {
+              if (z.dead) continue;
+              if (Math.hypot(z.x - s.x, z.z - s.z) <= rad + z.radius) {
+                hitAny = true;
+                this.damageZombie(z, (def && def.damage) || 28, 0, 0, false, 'flame');
+                z.burnTimer = Math.max(z.burnTimer || 0, 4.5);
+                z.burnDps = Math.max(z.burnDps || 0, (def && def.burnDps) || 22);
+              }
+            }
+            if (hitAny) {
+              s.cooldown = (def && def.cooldown) || 2.4;
+              s.hp -= 18;
+              this.world.triggerFlashLight(s.x, 1.2, s.z, 0xff7b29, 5.2, 0.28, 16);
+              this.world.spawnShockwaveRing(s.x, 0.22, s.z, 0xff7b29, rad, 0.34);
+              this.world.spawnParticles(s.x, 0.6, s.z, 0xff8c29, 18, 5.0, 0.18);
+            }
+          }
+        } else if (s.type === 'decoy_trap') {
+          // Sound Decoy Beacon: lures nearby zombies with loud pulses!
+          if (s.cooldown > 0) s.cooldown -= dt;
+          if (s.cooldown <= 0) {
+            const def = G.ITEMS[s.itemId];
+            const lureR = (def && def.lureRadius) || 24;
+            s.cooldown = 2.6;
+            s.hp -= 10;
+            this.world.spawnNoiseRing(s.x, s.z, lureR * 0.45);
+            this.alertZombiesByNoise(s.x, s.z, lureR);
+          }
         }
       }
     }
 
     updateZombies(dt) {
       const b = this.world.houseBounds;
+      const smellRadiusSelf = this.getPlayerSmellRadius();
+
+      // Collect active player coords for distant roamer sleeping optimization
+      const activePlayers = [{ x: this.player.x, z: this.player.z }];
+      if (this.net && this.net.isOnline()) {
+        for (const peer of this.net.peers.values()) {
+          if (!peer.respawning) activePlayers.push({ x: peer.x, z: peer.z });
+        }
+      }
 
       for (let i = this.zombies.length - 1; i >= 0; i--) {
         const z = this.zombies[i];
@@ -3578,15 +4594,34 @@ window.Game = window.Game || {};
           continue;
         }
 
+        // Distant daytime roamers (>60m from all players) sleep to keep 260x260m map buttery smooth!
+        if (z.isRoamer) {
+          let nearAny = false;
+          for (let pi = 0; pi < activePlayers.length; pi++) {
+            if (Math.hypot(z.x - activePlayers[pi].x, z.z - activePlayers[pi].z) <= 60) {
+              nearAny = true;
+              break;
+            }
+          }
+          if (!nearAny) {
+            z.vx = 0;
+            z.vz = 0;
+            if (z.mesh) z.mesh.visible = false;
+            continue;
+          }
+        }
+
         const prevZX = z.x;
         const prevZZ = z.z;
 
         if (z.attackCooldown > 0) z.attackCooldown -= dt;
         if (z.rootTimer > 0) z.rootTimer -= dt;
         if (z.slowTimer > 0) z.slowTimer -= dt;
+        if (z.barbedSlowTimer > 0) z.barbedSlowTimer -= dt;
         if (z.hitFlash > 0) z.hitFlash -= dt;
+        if (z.alertTimer > 0) z.alertTimer = Math.max(0, z.alertTimer - dt);
 
-        // Burn DoT from Flamethrower!
+        // Burn DoT from Flamethrower / Flame Trap!
         if (z.burnTimer > 0) {
           z.burnTimer -= dt;
           z.hp -= (z.burnDps || 18) * dt;
@@ -3600,7 +4635,7 @@ window.Game = window.Game || {};
           }
         }
 
-        // Check traps under zombie
+        // Check traps under zombie (Spike / Barbed Wire / Bear Trap / Landmine)
         for (let ti = this.world.structures.length - 1; ti >= 0; ti--) {
           const st = this.world.structures[ti];
           if (!st.isTrap) continue;
@@ -3615,6 +4650,14 @@ window.Game = window.Game || {};
                 this.damageZombie(z, 1, 0, 0);
                 break;
               }
+            } else if (st.type === 'barbed_wire') {
+              z.barbedSlowTimer = 0.5;
+              z.hp -= (def.dps || 12) * dt;
+              st.hp -= 8 * dt;
+              if (z.hp <= 0) {
+                this.damageZombie(z, 1, 0, 0);
+                break;
+              }
             } else if (st.type === 'bear_trap') {
               z.rootTimer = z.isBoss ? def.rootTime * 0.35 : def.rootTime;
               this.damageZombie(z, def.damage, 0, 0);
@@ -3623,6 +4666,7 @@ window.Game = window.Game || {};
               break;
             } else if (st.type === 'landmine') {
               G.sound.playExplosion();
+              this.emitNoise(st.x, st.z, 34, true);
               this.world.triggerFlashLight(st.x, 1.4, st.z, 0xff6e24, 7.8, 0.32, 24);
               this.world.spawnParticles(st.x, 0.6, st.z, 0xff7b29, 24, 7.5, 0.25);
               this.world.spawnParticles(st.x, 0.6, st.z, 0x3b3b3b, 14, 5.0, 0.28);
@@ -3646,56 +4690,121 @@ window.Game = window.Game || {};
         }
 
         // Target selection:
-        // Nearest outdoor player (host OR online allies) within 9.5m; otherwise march directly to the House!
-        let bestTargetDist = 9.5;
-        let targetX = 0;
-        let targetZ = 0;
-        let targetingSelf = false;
-        let targetPeerId = null;
-
-        const distSelf = Math.hypot(this.player.x - z.x, this.player.z - z.z);
-        if (
-          !this.player.insideHouse &&
-          !this.player.infected &&
-          this.player.deadRespawnTimer <= 0 &&
-          distSelf < bestTargetDist
-        ) {
-          bestTargetDist = distSelf;
-          targetX = this.player.x;
-          targetZ = this.player.z;
-          targetingSelf = true;
-        }
-
-        if (this.net && this.net.isOnline()) {
-          for (const peer of this.net.peers.values()) {
-            if (peer.infected || peer.respawning) continue;
-            if (this.world.isPointInsideHouse(peer.x, peer.z)) continue;
-            const dPeer = Math.hypot(peer.x - z.x, peer.z - z.z);
-            if (dPeer < bestTargetDist) {
-              bestTargetDist = dPeer;
-              targetX = peer.x;
-              targetZ = peer.z;
-              targetingSelf = false;
-              targetPeerId = peer.id;
+        // 1) Active Decoy Trap within 24m lures zombies strongly!
+        // 2) Daytime Roamers: NEVER attack the House! Detect outdoor players by Scent (Bath) or Noise (Gunfire), break off if player enters base safe-zone (<16m).
+        // 3) Night Siege Zombies: Chase nearby outdoor players (enhanced by Scent!) or march directly to the House!
+        let decoyTarget = null;
+        let bestDecoyDist = 24.0;
+        for (const st of this.world.structures) {
+          if (st.type === 'decoy_trap' && st.hp > 0) {
+            const dd = Math.hypot(st.x - z.x, st.z - z.z);
+            if (dd < bestDecoyDist) {
+              bestDecoyDist = dd;
+              decoyTarget = st;
             }
           }
         }
 
-        if (!targetingSelf && !targetPeerId) {
-          // Closest point on house exterior wall
-          targetX = Math.max(-b.hw, Math.min(b.hw, z.x));
-          targetZ = Math.max(-b.hd, Math.min(b.hd, z.z));
+        const baseDetectSelf = z.isRoamer ? smellRadiusSelf : Math.max(9.5, smellRadiusSelf);
+        const detectSelf = z.alertTimer > 0 ? Math.max(baseDetectSelf, 26.0) : baseDetectSelf;
+        const detectPeer = z.alertTimer > 0 ? 26.0 : z.isRoamer ? 11.5 : 11.0;
+
+        let targetX = 0;
+        let targetZ = 0;
+        let targetingSelf = false;
+        let targetPeerId = null;
+        let targetPeerObj = null;
+        let wanderingIdle = false;
+
+        const distSelf = Math.hypot(this.player.x - z.x, this.player.z - z.z);
+        const selfSafeFromRoamer =
+          z.isRoamer && (this.player.insideHouse || Math.hypot(this.player.x, this.player.z) < 16.0);
+
+        if (decoyTarget) {
+          targetX = decoyTarget.x;
+          targetZ = decoyTarget.z;
+        } else {
+          let bestTargetDist = Infinity;
+          if (
+            !this.player.insideHouse &&
+            !this.player.infected &&
+            !this.player.downed &&
+            this.player.deadRespawnTimer <= 0 &&
+            !selfSafeFromRoamer &&
+            distSelf < detectSelf
+          ) {
+            bestTargetDist = distSelf;
+            targetX = this.player.x;
+            targetZ = this.player.z;
+            targetingSelf = true;
+          }
+
+          if (this.net && this.net.isOnline()) {
+            for (const peer of this.net.peers.values()) {
+              if (peer.infected || peer.respawning || peer.downed) continue;
+              if (this.world.isPointInsideHouse(peer.x, peer.z)) continue;
+              if (z.isRoamer && Math.hypot(peer.x, peer.z) < 16.0) continue;
+              const dPeer = Math.hypot(peer.x - z.x, peer.z - z.z);
+              if (dPeer < detectPeer && dPeer < bestTargetDist) {
+                bestTargetDist = dPeer;
+                targetX = peer.x;
+                targetZ = peer.z;
+                targetingSelf = false;
+                targetPeerId = peer.id;
+                targetPeerObj = peer;
+              }
+            }
+          }
+
+          if (!targetingSelf && !targetPeerId) {
+            if (z.isRoamer) {
+              if (z.alertTimer > 0 && Math.hypot(z.noiseTargetX, z.noiseTargetZ) >= 18) {
+                // Investigate gunshot/explosion noise!
+                targetX = z.noiseTargetX;
+                targetZ = z.noiseTargetZ;
+                if (Math.hypot(targetX - z.x, targetZ - z.z) < 2.5) {
+                  z.alertTimer = 0;
+                }
+              } else {
+                // Calm daytime wandering around home territory (stays outside 20m base safe zone)
+                wanderingIdle = true;
+                z.wanderTimer = (z.wanderTimer || 0) - dt;
+                if (z.wanderTimer <= 0 || Math.hypot((z.wanderX || z.homeX) - z.x, (z.wanderZ || z.homeZ) - z.z) < 1.5) {
+                  z.wanderTimer = 3.0 + Math.random() * 4.5;
+                  const ang = Math.random() * Math.PI * 2;
+                  const r = 4 + Math.random() * 10;
+                  let wx = (z.homeX || z.x) + Math.cos(ang) * r;
+                  let wz = (z.homeZ || z.z) + Math.sin(ang) * r;
+                  const dBase = Math.hypot(wx, wz);
+                  if (dBase < 22) {
+                    wx = (wx / (dBase || 1)) * 24;
+                    wz = (wz / (dBase || 1)) * 24;
+                  }
+                  z.wanderX = wx;
+                  z.wanderZ = wz;
+                }
+                targetX = z.wanderX || z.homeX || z.x;
+                targetZ = z.wanderZ || z.homeZ || z.z;
+              }
+            } else {
+              // Night siege: march straight to closest point on House exterior wall!
+              targetX = Math.max(-b.hw, Math.min(b.hw, z.x));
+              targetZ = Math.max(-b.hd, Math.min(b.hd, z.z));
+            }
+          }
         }
 
         const dx = targetX - z.x;
         const dz = targetZ - z.z;
         const distTarget = Math.hypot(dx, dz);
-        z.yaw = Math.atan2(dx, dz);
+        if (distTarget > 0.05) {
+          z.yaw = Math.atan2(dx, dz);
+        }
 
-        // Check if blocked by a solid player structure (wall / turret) along the way
+        // Check if blocked by a solid player structure (wall / watchtower / gate / turret / searchlight / decoy)
         let blockingStruct = null;
         for (const st of this.world.structures) {
-          if (!st.isWall && !st.isTurret) continue;
+          if (!st.isWall && !st.isTurret && !st.isWatchtower && !st.isSearchlight && !st.isDecoy) continue;
           const dSt = Math.hypot(st.x - z.x, st.z - z.z);
           if (dSt <= z.radius + st.radius + 0.55) {
             blockingStruct = st;
@@ -3703,22 +4812,26 @@ window.Game = window.Game || {};
           }
         }
 
-        // Check if touching house exterior
+        // Check if touching house exterior (Roamers NEVER damage the house!)
         const nearHouse =
+          !z.isRoamer &&
           Math.abs(z.x) <= b.hw + z.radius + 0.45 &&
           Math.abs(z.z) <= b.hd + z.radius + 0.45;
+
+        const selfElevated = (this.player.y || 0) >= 1.8;
+        const peerElevated = !!(targetPeerObj && (targetPeerObj.y || 0) >= 1.8);
 
         let activelyMoving = false;
         if (z.attackAnim > 0) z.attackAnim = Math.max(0, z.attackAnim - dt);
 
-        if (targetingSelf && distSelf <= z.radius + this.player.radius + 0.45) {
-          // Attack Local Host Player (can infect!)
+        if (targetingSelf && !selfElevated && distSelf <= z.radius + this.player.radius + 0.45) {
+          // Attack Local Host Player (can infect in co-op!)
           if (z.attackCooldown <= 0) {
             z.attackCooldown = z.attackRate;
             z.attackAnim = 0.34;
             this.damagePlayer(z.damage, { sourceType: z.typeId, canInfect: true });
           }
-        } else if (targetPeerId && bestTargetDist <= z.radius + this.player.radius + 0.55) {
+        } else if (targetPeerId && !peerElevated && distTarget <= z.radius + this.player.radius + 0.55) {
           // Attack Online Co-op Ally (can infect!)
           if (z.attackCooldown <= 0) {
             z.attackCooldown = z.attackRate;
@@ -3731,7 +4844,7 @@ window.Game = window.Game || {};
             });
           }
         } else if (blockingStruct) {
-          // Attack Wall / Turret
+          // Attack Wall / Watchtower / Turret / Decoy
           if (z.attackCooldown <= 0) {
             z.attackCooldown = z.attackRate;
             z.attackAnim = 0.34;
@@ -3756,7 +4869,9 @@ window.Game = window.Game || {};
           }
         } else if (z.rootTimer <= 0) {
           // Move forward with gait-authentic rhythmic cadence (limping hitch / crawling surge)!
-          const baseSpd = z.speed * (z.slowTimer > 0 ? 0.45 : 1.0);
+          const slowMult = z.barbedSlowTimer > 0 ? 0.35 : z.slowTimer > 0 ? 0.48 : 1.0;
+          const roamPace = wanderingIdle ? 0.42 : 1.0;
+          const baseSpd = z.speed * slowMult * roamPace;
           z.walkPhase += dt * baseSpd * 2.95;
           let cadenceMult = 1.0;
           if (z.gait === 'limp_reach' || z.gait === 'one_arm_drag') {
@@ -3767,7 +4882,7 @@ window.Game = window.Game || {};
             cadenceMult = 0.72 + 0.46 * Math.abs(Math.sin(z.walkPhase * 1.1));
           }
           const spd = baseSpd * cadenceMult;
-          if (distTarget > 0.05) {
+          if (distTarget > 0.08) {
             z.x += (dx / distTarget) * spd * dt;
             z.z += (dz / distTarget) * spd * dt;
             activelyMoving = true;
@@ -3833,23 +4948,43 @@ window.Game = window.Game || {};
       this.player.hp = Math.max(0, this.player.hp - finalDmg);
       this.player.invulnTimer = fromPlayerKill ? 0.06 : 0.25;
       G.sound.playHit();
-      this.world.spawnParticles(this.player.x, 1.1, this.player.z, 0xd9382e, 6, 3, 0.14);
+      this.world.spawnParticles(this.player.x, (this.player.y || 0) + 1.1, this.player.z, 0xd9382e, 6, 3, 0.14);
       this.ui.flashDamage();
+
+      // Zombie attacks soil the player slightly over time -> increases scent!
+      if (!fromPlayerKill && opts && opts.sourceType) {
+        this.player.bathDirtyAccum = (this.player.bathDirtyAccum || 0) + finalDmg;
+        if (this.player.bathDirtyAccum >= 110) {
+          this.player.bathDirtyAccum -= 110;
+          this.player.daysWithoutBath = (this.player.daysWithoutBath || 0) + 1;
+          if (this.ui) {
+            this.ui.pushNotice(
+              `血と泥で体臭が強くなった！（未入浴 ${this.player.daysWithoutBath}日相当・家のお風呂で [E]）`,
+              'warn'
+            );
+          }
+        }
+      }
+
       this.ui.renderStatusHUD();
 
+      const isOnlineCoop = this.net && this.net.isOnline() && this.getPlayerCount() >= 2;
       if (this.player.hp <= 0) {
         if (fromPlayerKill && this.player.infected) {
           // Killed by an ally while zombified -> respawn at the house after 60 seconds!
           this.startInfectedRespawn(opts.killerName);
           return;
         }
-        this.triggerGameOver('プレイヤーが力尽きた...');
+        if (isOnlineCoop && !this.player.downed) {
+          this.enterDownedState();
+          return;
+        }
+        this.handlePlayerDeath();
         return;
       }
 
       // Low-chance zombie infection roll: Online Co-op (2+ players) ONLY — disabled in Solo mode!
-      const isOnlineCoop = this.net && this.net.isOnline() && this.getPlayerCount() >= 2;
-      if (isOnlineCoop && opts && opts.canInfect && !this.player.infected) {
+      if (isOnlineCoop && opts && opts.canInfect && !this.player.infected && !this.player.downed) {
         const infectChance = this.computeInfectionChance(opts.sourceType || 'normal');
         if (Math.random() < infectChance) {
           this.infectPlayer(30.0);

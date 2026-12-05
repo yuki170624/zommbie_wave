@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VOXEL BARRACK DEFENSE - 拠点防衛サバイバル</title>
-  <link rel="stylesheet" href="css/style.css?v=274" />
+  <link rel="stylesheet" href="css/style.css?v=280" />
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
@@ -24,10 +24,10 @@
     <div class="title-left-column">
       <div class="title-eyebrow">
         <span>VOXEL BARRACK DEFENSE</span>
-        <span class="title-version-badge">Ver. 2.7.3</span>
+        <span class="title-version-badge">Ver. 2.8.0</span>
       </div>
       <h1 class="title-heading">バラック・<br />ディフェンス</h1>
-      <p class="title-sub">家を守り抜き、素材を集めて要塞化せよ。</p>
+      <p class="title-sub">昼は広大な世界で遠征・建築、夜は10ウェーブの夜襲を耐え抜け。</p>
 
       <div class="voxel-panel title-card">
         <label class="field-label" for="callsign-input">コールサイン</label>
@@ -77,19 +77,19 @@
       </div>
 
       <div class="controls-legend">
-        <div><span>WASD</span> 移動</div>
+        <div><span>WASD / Shift</span> 移動 / ダッシュ</div>
         <div><span>マウス</span> 照準 / 視点</div>
         <div><span>左クリック</span> 射撃・採掘・設置</div>
         <div><span>右クリック</span> 狙い撃ち(長押し)・回復・回転</div>
         <div><span>V</span> 視点切替 (見下ろし⇔FPS)</div>
-        <div><span>R</span> リロード / 回転</div>
-        <div><span>1~6 / ホイール</span> 切替</div>
+        <div><span>Z / G</span> ピン / 昼→夜スキップ</div>
+        <div><span>R / 1~6</span> リロード・回転 / 切替</div>
         <div><span>F / X</span> 拾う / 手持ちを捨てる</div>
-        <div><span>E</span> チェスト / 作業台</div>
+        <div><span>E</span> チェスト・作業台・お風呂・蘇生</div>
         <div><span>Tab / Esc</span> 荷物 / メニュー</div>
       </div>
     </div>
-    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.7.3</div>
+    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.8.0</div>
   </div>
 
   <!-- ================= IN-GAME HUD ================= -->
@@ -101,6 +101,14 @@
         <div class="voxel-bar-fill hp-fill" id="hud-hp-fill" style="width: 100%"></div>
         <span class="voxel-bar-text" id="hud-hp-text">HP 100</span>
       </div>
+      <div class="voxel-bar-wrap stamina-bar-wrap">
+        <div class="voxel-bar-fill stamina-fill" id="hud-stamina-fill" style="width: 100%"></div>
+      </div>
+      <div class="hud-scent-badge clean" id="hud-scent-badge">🛁 清潔 (0日・感知 5.5m)</div>
+      <div class="voxel-bar-wrap bath-bar-wrap hidden" id="hud-bath-wrap">
+        <div class="voxel-bar-fill bath-fill" id="hud-bath-fill" style="width: 0%"></div>
+        <span class="voxel-bar-text">入浴中...</span>
+      </div>
       <div class="hud-score-row">
         撃破 <strong id="hud-kills">0</strong> ・ スコア <strong id="hud-score">0</strong>
       </div>
@@ -110,19 +118,20 @@
       </div>
     </div>
 
-    <!-- Top Center: House Durability + Wave + Boss HP -->
+    <!-- Top Center: House Durability + Wave + Compass + Boss HP -->
     <div class="hud-top-center">
       <div class="house-hp-header">
         <span>家の耐久 <em id="hud-house-lv">Lv.1</em></span>
-        <span id="hud-house-hp-text">1200 / 1200</span>
+        <span id="hud-house-hp-text">6000 / 6000</span>
       </div>
       <div class="voxel-bar-wrap house-bar-wrap" id="hud-house-bar-wrap">
         <div class="voxel-bar-fill house-fill" id="hud-house-fill" style="width: 100%"></div>
       </div>
       <div class="wave-status-line">
         <span class="day-badge" id="hud-day-badge">昼</span>
-        <span id="hud-wave-text">ウェーブ 1 ・ 準備中 6秒</span>
+        <span id="hud-wave-text">Day 1 ・ 昼 残り 20:00（[G]で夜襲へ）</span>
       </div>
+      <div id="hud-compass" class="compass-strip"></div>
       <div class="boss-bar-container hidden" id="hud-boss-wrap">
         <div class="boss-name" id="hud-boss-name">肥大化マッチョ</div>
         <div class="voxel-bar-wrap boss-bar-wrap">
@@ -146,9 +155,10 @@
     <!-- Center Bottom Context Prompt -->
     <div id="world-prompt" class="hidden"></div>
 
-    <!-- 3D Projected World Station Labels (Chest & Crafting Workbench) -->
+    <!-- 3D Projected World Station Labels (Chest, Crafting Workbench & Interior Bath) -->
     <div id="station-label-chest" class="world-station-tag hidden"></div>
     <div id="station-label-bench" class="world-station-tag hidden"></div>
+    <div id="station-label-bath" class="world-station-tag hidden"></div>
 
     <!-- 3D Projected Floor Loot Labels (Icon + Name + Count + Rarity) -->
     <div id="loot-labels"></div>
@@ -157,7 +167,7 @@
     <div class="hud-bottom-left">
       <div id="hotbar-list" class="hotbar-vertical"></div>
       <div class="hud-keyhints">
-        [V] 視点 ・ [右長押し] 狙う ・ [1~6] 切替 ・ [F] 拾う ・ [X] 捨てる ・ [R] 装填 ・ [E] チェスト/作業台
+        [Shift] ダッシュ ・ [Z] ピン ・ [V] 視点 ・ [1~6] 切替 ・ [F] 拾う ・ [E] 調べる/お風呂/蘇生
       </div>
     </div>
 
@@ -166,7 +176,7 @@
 
     <!-- Bottom Right: Active Weapon / Ammo / Inside House Indicator -->
     <div class="hud-bottom-right">
-      <div id="inside-house-badge" class="hidden">家の中（左: チェスト / 右: クラフト作業台）[E] で開く</div>
+      <div id="inside-house-badge" class="hidden">家の中（左: チェスト / 奥: お風呂 / 右: 作業台）[E] で利用</div>
       <div class="voxel-panel ammo-panel" id="hud-ammo-panel">
         <div class="ammo-weapon-name" id="hud-weapon-name">ハンドガン</div>
         <div class="ammo-attachments" id="hud-weapon-atts"></div>
@@ -190,7 +200,7 @@
           <button class="modal-tab active" data-tab="inventory">インベントリ</button>
           <button class="modal-tab" data-tab="chest" id="tab-btn-chest">家のチェスト</button>
           <button class="modal-tab" data-tab="craft">クラフト</button>
-          <button class="modal-tab" data-tab="house">城・城壁の強化 (Lv.100)</button>
+          <button class="modal-tab" data-tab="house">家 (Lv.5)＆城壁 (Lv.100)</button>
           <button class="modal-tab" data-tab="custom">武器・防具強化＆カスタム</button>
         </div>
         <button id="btn-close-modal" class="voxel-btn voxel-btn-mini">閉じる [Esc]</button>
@@ -231,8 +241,8 @@
           <!-- House & Perimeter Wall Upgrade View -->
           <div id="pane-house" class="tab-pane hidden">
             <div class="pane-title-row">
-              <h3>拠点（家→お城）＆ 外周城壁の強化</h3>
-              <span class="pane-hint">最大 Lv.100 まで進化！</span>
+              <h3>拠点（耐久 6,000 固定 / Lv.5）＆ 外周城壁の強化</h3>
+              <span class="pane-hint">城壁は最大 Lv.100・建築＆罠と組み合わせて防衛！</span>
             </div>
             <div id="house-upgrade-content" class="house-upgrade-content"></div>
           </div>
@@ -257,7 +267,9 @@
                 <ul>
                   <li><strong>武器・防具・ツール</strong>は1マス1個収納でき、同じ装備を重ねたり拾うことで<strong>融合強化（Lvアップ）</strong>できます。</li>
                   <li><strong>素材・弾薬・回復薬・塀・罠・アタッチメント</strong>は同じアイテムを重ねて（スタック）収納できます。</li>
-                  <li>床に落ちたアイテムは <strong>1分間（60秒）</strong> 拾われないと自動で消滅します。</li>
+                  <li>床に落ちた通常ドロップは <strong>60秒</strong> で消滅しますが、プレイヤー死亡時の<strong>遺品バッグ（☠）は消滅しません</strong>。</li>
+                  <li><strong>昼（20分）</strong>は家が襲われません。遠征・採掘・建築を進め、家の中の<strong>お風呂</strong>で体臭をリセットしよう！</li>
+                  <li><strong>夜（10ウェーブ）</strong>は拠点防衛戦！夜間死亡は10秒後に家で復活（協力プレイ中は30秒ダウン→仲間が[E]で蘇生可）。</li>
                 </ul>
               </div>
               <div class="guide-block">
@@ -352,14 +364,14 @@
   <!-- Scripts (works both on http://localhost and file://) -->
   <script src="lib/three.min.js"></script>
   <script src="lib/peerjs.min.js"></script>
-  <script src="js/data.js?v=274"></script>
-  <script src="js/sound.js?v=274"></script>
-  <script src="js/inventory.js?v=274"></script>
-  <script src="js/voxels.js?v=274"></script>
-  <script src="js/postfx.js?v=274"></script>
-  <script src="js/world.js?v=274"></script>
-  <script src="js/net.js?v=274"></script>
-  <script src="js/game.js?v=274"></script>
-  <script src="js/ui.js?v=274"></script>
+  <script src="js/data.js?v=280"></script>
+  <script src="js/sound.js?v=280"></script>
+  <script src="js/inventory.js?v=280"></script>
+  <script src="js/voxels.js?v=280"></script>
+  <script src="js/postfx.js?v=280"></script>
+  <script src="js/world.js?v=280"></script>
+  <script src="js/net.js?v=280"></script>
+  <script src="js/game.js?v=280"></script>
+  <script src="js/ui.js?v=280"></script>
 </body>
 </html>

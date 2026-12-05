@@ -559,10 +559,13 @@ window.Game = window.Game || {};
           name: this.game.playerName,
           state: {
             x: +p.x.toFixed(2),
+            y: +(p.y || 0).toFixed(2),
             z: +p.z.toFixed(2),
             yaw: +p.yaw.toFixed(2),
             hp: Math.ceil(p.hp),
             maxHp: Math.ceil(p.maxHp || 100),
+            downed: !!p.downed,
+            downedLeft: Math.ceil(p.downedTimer || 0),
             infected: !!p.infected,
             infectedTimer: Math.ceil(p.infectedTimer || 0),
             respawning: (p.deadRespawnTimer || 0) > 0,
@@ -1264,9 +1267,11 @@ window.Game = window.Game || {};
           id,
           name: name || '味方',
           x: state ? state.x : 0,
+          y: state ? state.y || 0 : 0,
           z: state ? state.z : 6,
           yaw: state ? state.yaw : 0,
           targetX: state ? state.x : 0,
+          targetY: state ? state.y || 0 : 0,
           targetZ: state ? state.z : 6,
           targetYaw: state ? state.yaw : 0,
           vx: 0,
@@ -1274,6 +1279,8 @@ window.Game = window.Game || {};
           lastUpdateTime: now,
           hp: state && state.hp !== undefined ? state.hp : 100,
           maxHp: state && state.maxHp !== undefined ? state.maxHp : 100,
+          downed: !!(state && state.downed),
+          downedLeft: state ? state.downedLeft || 0 : 0,
           infected: !!(state && state.infected),
           infectedTimer: state ? state.infectedTimer || 0 : 0,
           respawning: !!(state && state.respawning),
@@ -1301,10 +1308,13 @@ window.Game = window.Game || {};
         }
         peer.lastUpdateTime = now;
         peer.targetX = state.x;
+        peer.targetY = state.y || 0;
         peer.targetZ = state.z;
         peer.targetYaw = state.yaw;
         if (state.hp !== undefined) peer.hp = state.hp;
         if (state.maxHp !== undefined) peer.maxHp = state.maxHp;
+        peer.downed = !!state.downed;
+        peer.downedLeft = state.downedLeft || 0;
         peer.infected = !!state.infected;
         peer.infectedTimer = state.infectedTimer || 0;
         peer.respawning = !!state.respawning;
@@ -1336,9 +1346,11 @@ window.Game = window.Game || {};
           }
           const nextText = peer.respawning
             ? `${peer.name}（復活待ち ${peer.respawnLeft}s）`
-            : peer.infected
-              ? `☣ 感染中 ${peer.name} (${peer.infectedTimer}s)`
-              : peer.name;
+            : peer.downed
+              ? `✚ ダウン中 ${peer.name} (${peer.downedLeft}s) [E]蘇生`
+              : peer.infected
+                ? `☣ 感染中 ${peer.name} (${peer.infectedTimer}s)`
+                : peer.name;
           if (peer._lastLabelText !== nextText) {
             peer._lastLabelText = nextText;
             peer.labelEl.textContent = nextText;
@@ -1384,10 +1396,13 @@ window.Game = window.Game || {};
           const sel = this.game.inv.getSelectedItem();
           const st = {
             x: +p.x.toFixed(2),
+            y: +(p.y || 0).toFixed(2),
             z: +p.z.toFixed(2),
             yaw: +p.yaw.toFixed(2),
             hp: Math.ceil(p.hp),
             maxHp: Math.ceil(p.maxHp || 100),
+            downed: !!p.downed,
+            downedLeft: Math.ceil(p.downedTimer || 0),
             infected: !!p.infected,
             infectedTimer: Math.ceil(p.infectedTimer || 0),
             respawning: (p.deadRespawnTimer || 0) > 0,
@@ -1398,7 +1413,7 @@ window.Game = window.Game || {};
             hasHelmetLight: this.game.inv.hasHelmetLight(),
             hasVest: !!this.game.inv.equip.body,
           };
-          const stateKey = `${st.x}|${st.z}|${st.yaw}|${st.hp}|${st.infected ? 1 : 0}|${st.respawning ? 1 : 0}|${st.heldId || ''}|${st.hasHelmet ? 1 : 0}|${st.hasHelmetLight ? 1 : 0}|${st.hasVest ? 1 : 0}`;
+          const stateKey = `${st.x}|${st.y}|${st.z}|${st.yaw}|${st.hp}|${st.downed ? 1 : 0}|${st.infected ? 1 : 0}|${st.respawning ? 1 : 0}|${st.heldId || ''}|${st.hasHelmet ? 1 : 0}|${st.hasHelmetLight ? 1 : 0}|${st.hasVest ? 1 : 0}`;
           if (stateKey !== this._lastSentStateKey || this._idleStateTimer <= 0) {
             this._lastSentStateKey = stateKey;
             this._idleStateTimer = 1.0; // Heartbeat every 1s even when standing still
@@ -1478,8 +1493,10 @@ window.Game = window.Game || {};
         while (dyaw < -Math.PI) dyaw += Math.PI * 2;
         peer.yaw += dyaw * yawAlpha;
 
-        peer.mesh.position.set(peer.x, 0, peer.z);
+        peer.y = (peer.y || 0) + ((peer.targetY || 0) - (peer.y || 0)) * lerpAlpha;
+        peer.mesh.position.set(peer.x, peer.downed ? (peer.y || 0) - 0.45 : (peer.y || 0), peer.z);
         peer.mesh.rotation.y = peer.yaw;
+        peer.mesh.rotation.x = peer.downed ? 1.15 : 0;
 
         const frameSpeed = Math.hypot(peer.x - prevX, peer.z - prevZ) / Math.max(0.001, dt);
         if (frameSpeed > 0.35) {
@@ -1493,7 +1510,7 @@ window.Game = window.Game || {};
         }
 
         // Project overhead nameplate
-        tmpV.set(peer.x, 2.35, peer.z).project(cam);
+        tmpV.set(peer.x, (peer.y || 0) + 2.35, peer.z).project(cam);
         if (tmpV.z < 1) {
           peer.labelEl.style.display = 'block';
           peer.labelEl.style.left = (tmpV.x * 0.5 + 0.5) * w + 'px';

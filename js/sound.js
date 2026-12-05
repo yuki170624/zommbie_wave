@@ -36,9 +36,28 @@ window.Game = window.Game || {};
       return this.muted;
     }
 
-    playShoot(weaponId) {
+    playShoot(weaponId, suppressed) {
       if (this.muted || !this.ctx) return;
       const now = this.ctx.currentTime;
+
+      if (suppressed) {
+        // Quiet pneumatic "pfft" suppressor sound!
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1800, now);
+        filter.frequency.exponentialRampToValueAtTime(420, now + 0.055);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.09, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+        noise.connect(filter);
+        filter.connect(g);
+        g.connect(this.ctx.destination);
+        noise.start(now);
+        noise.stop(now + 0.065);
+        return;
+      }
 
       const noise = this.ctx.createBufferSource();
       noise.buffer = this.noiseBuffer;
@@ -376,6 +395,91 @@ window.Game = window.Game || {};
         g.connect(this.ctx.destination);
         osc.start(now + i * 0.08);
         osc.stop(now + i * 0.08 + 0.28);
+      });
+    }
+
+    playBath() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // Gentle water splash + refreshing chime
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(620, now);
+      filter.frequency.linearRampToValueAtTime(1250, now + 0.25);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.09, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      noise.connect(filter);
+      filter.connect(ng);
+      ng.connect(this.ctx.destination);
+      noise.start(now);
+      noise.stop(now + 0.36);
+
+      [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, now + 0.08 + i * 0.065);
+        g.gain.setValueAtTime(0.08, now + 0.08 + i * 0.065);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.08 + i * 0.065 + 0.2);
+        osc.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(now + 0.08 + i * 0.065);
+        osc.stop(now + 0.08 + i * 0.065 + 0.22);
+      });
+    }
+
+    playPing() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      [980, 1420].forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, now + i * 0.06);
+        g.gain.setValueAtTime(0.1, now + i * 0.06);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.14);
+        osc.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(now + i * 0.06);
+        osc.stop(now + i * 0.06 + 0.15);
+      });
+    }
+
+    playShock() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(420, now);
+      osc.frequency.setValueAtTime(860, now + 0.04);
+      osc.frequency.setValueAtTime(320, now + 0.08);
+      osc.frequency.setValueAtTime(940, now + 0.12);
+      g.gain.setValueAtTime(0.12, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.19);
+    }
+
+    playAlert() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      [587.33, 440, 587.33].forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(f, now + i * 0.16);
+        g.gain.setValueAtTime(0.08, now + i * 0.16);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.16 + 0.14);
+        osc.connect(g);
+        g.connect(this.ctx.destination);
+        osc.start(now + i * 0.16);
+        osc.stop(now + i * 0.16 + 0.15);
       });
     }
   }

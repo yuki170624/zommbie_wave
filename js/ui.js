@@ -78,6 +78,10 @@ window.Game = window.Game || {};
         playerName: document.getElementById('hud-player-name'),
         hpFill: document.getElementById('hud-hp-fill'),
         hpText: document.getElementById('hud-hp-text'),
+        staminaFill: document.getElementById('hud-stamina-fill'),
+        scentBadge: document.getElementById('hud-scent-badge'),
+        bathWrap: document.getElementById('hud-bath-wrap'),
+        bathFill: document.getElementById('hud-bath-fill'),
         kills: document.getElementById('hud-kills'),
         score: document.getElementById('hud-score'),
         headLabel: document.getElementById('hud-head-label'),
@@ -89,6 +93,7 @@ window.Game = window.Game || {};
         houseBarWrap: document.getElementById('hud-house-bar-wrap'),
         dayBadge: document.getElementById('hud-day-badge'),
         waveText: document.getElementById('hud-wave-text'),
+        compass: document.getElementById('hud-compass'),
         bossWrap: document.getElementById('hud-boss-wrap'),
         bossName: document.getElementById('hud-boss-name'),
         bossFill: document.getElementById('hud-boss-fill'),
@@ -99,6 +104,7 @@ window.Game = window.Game || {};
         worldPrompt: document.getElementById('world-prompt'),
         stationChest: document.getElementById('station-label-chest'),
         stationBench: document.getElementById('station-label-bench'),
+        stationBath: document.getElementById('station-label-bath'),
         lootLabels: document.getElementById('loot-labels'),
         hotbarList: document.getElementById('hotbar-list'),
         insideBadge: document.getElementById('inside-house-badge'),
@@ -196,7 +202,7 @@ window.Game = window.Game || {};
         const hm =
           String(dt.getHours()).padStart(2, '0') + ':' + String(dt.getMinutes()).padStart(2, '0');
         const wallTxt = meta.wallLv > 0 ? ` ・ 城壁Lv.${meta.wallLv}` : '';
-        this.el.saveMetaText.textContent = `Wave ${meta.wave} ・ 拠点Lv.${meta.houseLv}${wallTxt} (${hm})`;
+        this.el.saveMetaText.textContent = `Day ${meta.day || 1} ・ W${meta.wave} ・ 拠点Lv.${meta.houseLv}${wallTxt} (${hm})`;
       }
     }
 
@@ -519,7 +525,7 @@ window.Game = window.Game || {};
 
     showGameOver(reason) {
       this.el.gameoverReason.textContent = reason;
-      this.el.resWave.textContent = `Wave ${this.game.wave}`;
+      this.el.resWave.textContent = `Day ${this.game.day || 1} ・ Wave ${this.game.wave}`;
       this.el.resKills.textContent = `${this.game.kills} 体`;
       this.el.resHouseLv.textContent = `Lv.${this.game.house.levelIndex + 1}`;
       this.el.resScore.textContent = this.game.score.toLocaleString();
@@ -653,6 +659,28 @@ window.Game = window.Game || {};
       const pct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
       this.el.hpFill.style.width = pct + '%';
       this.el.hpText.textContent = `HP ${Math.ceil(p.hp)} / ${p.maxHp}`;
+      if (this.el.staminaFill) {
+        const stPct = Math.max(0, Math.min(100, ((p.stamina || 0) / (p.maxStamina || 100)) * 100));
+        this.el.staminaFill.style.width = stPct + '%';
+      }
+      if (this.el.scentBadge) {
+        const days = Math.max(0, p.daysWithoutBath || 0);
+        const rad = this.game.getPlayerSmellRadius ? this.game.getPlayerSmellRadius() : 5.5;
+        let cls = 'hud-scent-badge clean';
+        let label = `🛁 清潔 (${days}日・感知 ${rad.toFixed(1)}m)`;
+        if (days === 1) {
+          cls = 'hud-scent-badge mild';
+          label = `💧 微臭 (未入浴1日・感知 ${rad.toFixed(1)}m)`;
+        } else if (days === 2) {
+          cls = 'hud-scent-badge smelly';
+          label = `⚠ 臭う (未入浴2日・感知 ${rad.toFixed(0)}m)`;
+        } else if (days >= 3) {
+          cls = 'hud-scent-badge stinky';
+          label = `☠ 悪臭 (未入浴${days}日・感知 ${rad.toFixed(0)}m!)`;
+        }
+        this.el.scentBadge.className = cls;
+        this.el.scentBadge.textContent = label;
+      }
       this.el.kills.textContent = this.game.kills;
       this.el.score.textContent = this.game.score.toLocaleString();
 
@@ -671,24 +699,32 @@ window.Game = window.Game || {};
     renderWaveHUD() {
       const h = this.game.house;
       const lvNum = h.levelIndex + 1;
-      this.el.houseLv.textContent = `Lv.${lvNum}`;
-      this.el.houseHpText.textContent = `${Math.ceil(h.hp)} / ${h.maxHp}`;
+      this.el.houseLv.textContent = `Lv.${lvNum}/${G.HOUSE_LEVELS.length}`;
+      this.el.houseHpText.textContent = `${Math.ceil(h.hp).toLocaleString()} / ${h.maxHp.toLocaleString()}`;
       this.el.houseFill.style.width = Math.max(0, (h.hp / h.maxHp) * 100) + '%';
       this.el.houseBarWrap.classList.toggle('hit-flash', h.hitFlash > 0);
 
-      this.el.dayBadge.textContent = this.game.isNight ? '夜' : '昼';
-      this.el.dayBadge.classList.toggle('night', this.game.isNight);
+      const dayNum = this.game.day || 1;
+      const isDusk = !this.game.isNight && (this.game.dayTimeLeft || 0) <= 120;
+      this.el.dayBadge.textContent = this.game.isNight ? '夜襲' : isDusk ? '夕方' : '昼';
+      this.el.dayBadge.classList.toggle('night', !!this.game.isNight);
+      this.el.dayBadge.classList.toggle('dusk', isDusk);
 
-      if (this.game.wavePhase === 'prep') {
-        const sec = Math.max(0, Math.ceil(this.game.prepTimer));
-        const timeStr =
-          sec >= 60
-            ? `${Math.floor(sec / 60)}分${String(sec % 60).padStart(2, '0')}秒`
-            : `${sec}秒`;
-        this.el.waveText.textContent = `ウェーブ ${this.game.wave} まで ${timeStr}（[G]で即開始）`;
+      if (this.game.wavePhase === 'day') {
+        const sec = Math.max(0, Math.ceil(this.game.dayTimeLeft || 0));
+        const mm = Math.floor(sec / 60);
+        const ss = String(sec % 60).padStart(2, '0');
+        const duskTag = isDusk ? ' ⚠日没間近！' : '';
+        this.el.waveText.textContent = `Day ${dayNum} ・ 昼 残り ${mm}:${ss}${duskTag}（[G]で夜襲へ）`;
+      } else if (this.game.wavePhase === 'night_prep' || this.game.wavePhase === 'prep') {
+        const sec = Math.max(0, Math.ceil(this.game.prepTimer || 0));
+        const nextNw = Math.min(this.game.nightWavesPerNight || 10, (this.game.nightWaveInDay || 0) + 1);
+        this.el.waveText.textContent = `Day ${dayNum} ・ 夜襲 Wave ${nextNw}/${this.game.nightWavesPerNight || 10} まで ${sec}秒（[G]即開始）`;
       } else {
-        const rem = this.game.spawnQueue.length + this.game.zombies.length;
-        this.el.waveText.textContent = `ウェーブ ${this.game.wave} ・ 残り ${rem}体`;
+        const rem =
+          this.game.spawnQueue.length +
+          this.game.zombies.filter((z) => !z.dead && !z.isRoamer).length;
+        this.el.waveText.textContent = `Day ${dayNum} ・ 夜襲 Wave ${this.game.nightWaveInDay || 1}/${this.game.nightWavesPerNight || 10}（通算W${this.game.wave}）・ 残り ${rem}体`;
       }
 
       // Boss HP bar
@@ -797,11 +833,119 @@ window.Game = window.Game || {};
       }
     }
 
+    updateCompass() {
+      const el = this.el.compass;
+      if (!el) return;
+      const p = this.game.player;
+      const dirArrow = (tx, tz) => {
+        const dx = tx - p.x;
+        const dz = tz - p.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 4) return { dist: Math.round(d), arrow: '●' };
+        // World screen-relative direction (Top-Down: -Z is Up, +X is Right; FPS: relative to player.yaw)
+        let ang;
+        if (this.game.viewMode === 'fps') {
+          const targetYaw = Math.atan2(dx, dz);
+          ang = targetYaw - p.yaw;
+          while (ang > Math.PI) ang -= Math.PI * 2;
+          while (ang < -Math.PI) ang += Math.PI * 2;
+          // 0 = forward (↑), +PI/2 = left (←), -PI/2 = right (→)
+          const dirs = ['↑', '↖', '←', '↙', '↓', '↘', '→', '↗'];
+          const idx = ((Math.round((ang / (Math.PI / 4))) % 8) + 8) % 8;
+          return { dist: Math.round(d), arrow: dirs[idx] };
+        } else {
+          // Screen-space direction: +X right, -Z up
+          ang = Math.atan2(dx, -dz);
+          const dirs = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
+          const idx = ((Math.round((ang / (Math.PI / 4))) % 8) + 8) % 8;
+          return { dist: Math.round(d), arrow: dirs[idx] };
+        }
+      };
+
+      const chips = [];
+      // 1) Home House distance & direction (when away from home)
+      const home = dirArrow(0, 0);
+      chips.push(`<span class="compass-chip home">🏠 拠点 ${home.arrow}${home.dist}m</span>`);
+
+      // 2) Permanent Death Bags (highest priority for recovery!)
+      const bags = this.game.deathBags || [];
+      if (bags.length > 0) {
+        let nearestBag = bags[0];
+        let bestD = Infinity;
+        for (const b of bags) {
+          const d = Math.hypot(b.x - p.x, b.z - p.z);
+          if (d < bestD) {
+            bestD = d;
+            nearestBag = b;
+          }
+        }
+        const bi = dirArrow(nearestBag.x, nearestBag.z);
+        chips.push(`<span class="compass-chip deathbag">☠ 遺品 ${bi.arrow}${bi.dist}m</span>`);
+      }
+
+      // 3) Nearest Expedition Airdrop
+      const drops = this.game.airdrops || [];
+      if (drops.length > 0) {
+        let nearestAir = drops[0];
+        let bestD = Infinity;
+        for (const a of drops) {
+          const d = Math.hypot(a.x - p.x, a.z - p.z);
+          if (d < bestD) {
+            bestD = d;
+            nearestAir = a;
+          }
+        }
+        const ai = dirArrow(nearestAir.x, nearestAir.z);
+        chips.push(`<span class="compass-chip airdrop">📦 補給 ${ai.arrow}${ai.dist}m</span>`);
+      }
+
+      // 4) Latest Tactical Ping
+      const pins = (this.game.world && this.game.world.pins) || [];
+      if (pins.length > 0) {
+        const lp = pins[pins.length - 1];
+        const pi = dirArrow(lp.x, lp.z);
+        chips.push(`<span class="compass-chip ping">📍 ピン ${pi.arrow}${pi.dist}m</span>`);
+      }
+
+      // 5) Downed ally warning
+      if (this.game.net && this.game.net.peers.size > 0) {
+        for (const peer of this.game.net.peers.values()) {
+          if (peer.downed) {
+            const di = dirArrow(peer.x, peer.z);
+            chips.push(`<span class="compass-chip downed">✚ ${peer.name} ${di.arrow}${di.dist}m</span>`);
+            break;
+          }
+        }
+      }
+
+      const html = chips.join('');
+      if (this._lastCompassHtml !== html) {
+        this._lastCompassHtml = html;
+        el.innerHTML = html;
+      }
+    }
+
     updateFrameHUD() {
       this.renderWaveHUD();
+      this.updateCompass();
+
+      const p = this.game.player;
+      // Live stamina bar & bath progress bar
+      if (this.el.staminaFill) {
+        const stPct = Math.max(0, Math.min(100, ((p.stamina || 0) / (p.maxStamina || 100)) * 100));
+        this.el.staminaFill.style.width = stPct + '%';
+      }
+      if (this.el.bathWrap && this.el.bathFill) {
+        if (p.bathTimer > 0) {
+          this.el.bathWrap.classList.remove('hidden');
+          const bPct = Math.max(0, Math.min(100, ((2.4 - p.bathTimer) / 2.4) * 100));
+          this.el.bathFill.style.width = bPct + '%';
+        } else {
+          this.el.bathWrap.classList.add('hidden');
+        }
+      }
 
       // Reload bar
-      const p = this.game.player;
       if (p.reloadTimer > 0 && p.reloadMax > 0) {
         this.el.reloadWrap.classList.remove('hidden');
         const pct = ((p.reloadMax - p.reloadTimer) / p.reloadMax) * 100;
@@ -810,7 +954,7 @@ window.Game = window.Game || {};
         this.el.reloadWrap.classList.add('hidden');
       }
 
-      // Infection vignette & Infection / 60s House Respawn status banner
+      // Infection vignette & Downed / Night Respawn / Infection status banner
       if (this.el.infectVig) {
         this.el.infectVig.classList.toggle('active', !!p.infected);
       }
@@ -819,8 +963,15 @@ window.Game = window.Game || {};
           const sec = Math.ceil(p.deadRespawnTimer);
           this.el.statusBanner.className = 'status-banner respawn';
           this.el.statusBanner.innerHTML = `
-            <div class="status-banner-title">仲間に鎮圧されました — 家から復活まで 残り ${sec} 秒</div>
-            <div class="status-banner-sub">1分経過すると安全な家の中からHP全快で復活します</div>
+            <div class="status-banner-title">💀 倒された — 家から復活まで 残り ${sec} 秒</div>
+            <div class="status-banner-sub">落とした物資は倒れた場所の「遺品バッグ（☠）」に消えずに残っています！</div>
+          `;
+        } else if (p.downed) {
+          const sec = Math.ceil(p.downedTimer || 0);
+          this.el.statusBanner.className = 'status-banner downed';
+          this.el.statusBanner.innerHTML = `
+            <div class="status-banner-title">✚ ダウン中！ 残り ${sec} 秒 — 仲間に [E] で蘇生してもらおう</div>
+            <div class="status-banner-sub">[WASD] で這って移動 ・ [Z] で助けピン ・ [R] で諦めて家へリスポーン</div>
           `;
         } else if (p.infected) {
           const sec = Math.ceil(p.infectedTimer || 0);
@@ -837,8 +988,8 @@ window.Game = window.Game || {};
       // Inside house badge
       this.el.insideBadge.classList.toggle('hidden', !p.insideHouse);
 
-      // Context prompt & 3D World Station Labels (Chest / Crafting Workbench)
-      if (this.game.modalOpen || p.infected || p.deadRespawnTimer > 0) {
+      // Context prompt & 3D World Station Labels (Chest / Crafting Workbench / Bath)
+      if (this.game.modalOpen || p.infected || p.downed || p.deadRespawnTimer > 0) {
         this.el.worldPrompt.classList.add('hidden');
         this.hideStationLabels();
         if (this.el.lootLabels) this.el.lootLabels.classList.add('hidden');
@@ -850,8 +1001,10 @@ window.Game = window.Game || {};
       this.updateLootLabels();
 
       let promptHtml = '';
-      // Highest priority: Cure nearby infected co-op ally with a Medkit!
+      const nearDowned = this.game.findNearbyDownedPeer ? this.game.findNearbyDownedPeer(3.2) : null;
       const nearInfected = this.game.findNearbyInfectedPeer ? this.game.findNearbyInfectedPeer(3.3) : null;
+      const nearBag = this.game.findNearbyDeathBag ? this.game.findNearbyDeathBag(3.0) : null;
+      const nearAir = this.game.findNearbyAirdrop ? this.game.findNearbyAirdrop(3.2) : null;
 
       // Nearest drop check
       let nearDrop = null;
@@ -864,13 +1017,19 @@ window.Game = window.Game || {};
         }
       }
 
-      if (nearInfected) {
+      if (nearDowned) {
+        promptHtml = `<kbd class="prompt-key">E</kbd> ダウン中の「${nearDowned.name}」を蘇生する！`;
+      } else if (nearInfected) {
         const hasMed = this.game.inv.countItem('medkit', false) > 0;
         if (hasMed) {
           promptHtml = `<kbd class="prompt-key">E</kbd> 回復薬を飲ませて「${nearInfected.name}」の感染を治療する（回復薬 -1）`;
         } else {
-          promptHtml = `☣ 「${nearInfected.name}」が感染中！回復薬で <kbd class="prompt-key">E</kbd> 治療（撃って倒すと1分後に家から復活）`;
+          promptHtml = `☣ 「${nearInfected.name}」が感染中！回復薬で <kbd class="prompt-key">E</kbd> 治療（撃って倒すと復活待ち）`;
         }
+      } else if (nearBag) {
+        promptHtml = `<kbd class="prompt-key">E</kbd> 遺品バッグを回収（${nearBag.ownerName}の物資 ${nearBag.items.length}個・消滅なし）`;
+      } else if (nearAir) {
+        promptHtml = `<kbd class="prompt-key">E</kbd> 軍用補給物資（エアドロップ）を開封する！`;
       } else if (nearDrop) {
         const def = G.ITEMS[nearDrop.itemId];
         const fuseTarget =
@@ -895,19 +1054,25 @@ window.Game = window.Game || {};
       } else if (p.insideHouse) {
         const cp = this.game.world.getChestWorldPos();
         const bp = this.game.world.getBenchWorldPos();
+        const bathP = this.game.world.getBathWorldPos();
         const dc = Math.hypot(p.x - cp.x, p.z - cp.z);
         const db = Math.hypot(p.x - bp.x, p.z - bp.z);
-        if (db < 3.1 && db <= dc) {
-          promptHtml = `<kbd class="prompt-key">E</kbd> クラフト作業台を開く（クラフト・家の強化・武器カスタム）`;
+        const dbath = Math.hypot(p.x - bathP.x, p.z - bathP.z);
+        if (dbath < 2.9 && dbath <= dc && dbath <= db) {
+          promptHtml = `<kbd class="prompt-key">E</kbd> お風呂に入る（体の匂いを洗い流し HP+25% 回復）`;
+        } else if (db < 3.1 && db <= dc) {
+          promptHtml = `<kbd class="prompt-key">E</kbd> クラフト作業台を開く（クラフト・家/城壁強化・武器カスタム）`;
         } else if (dc < 3.1 && dc < db) {
           promptHtml = `<kbd class="prompt-key">E</kbd> 家のチェストを開く（アイテムを出し入れ）`;
         } else {
-          promptHtml = `家の中：左のチェスト・右の作業台に近づいて <kbd class="prompt-key">E</kbd> を押す`;
+          promptHtml = `家の中：左チェスト / 奥お風呂 / 右作業台 に近づいて <kbd class="prompt-key">E</kbd>`;
         }
+      } else if ((p.y || 0) >= 1.8) {
+        promptHtml = `🏰 見張り台 2階（高所射撃ポジション：地上ゾンビの近接攻撃が届かない！）`;
       } else {
         const b = this.game.world.houseBounds;
         if (Math.abs(p.x) < 2.2 && Math.abs(p.z - (b.hd + 1.1)) < 1.8) {
-          promptHtml = `<kbd class="prompt-key">E</kbd> 家の中へ入る（チェスト・クラフト作業台）`;
+          promptHtml = `<kbd class="prompt-key">E</kbd> 家の中へ入る（チェスト・お風呂・クラフト作業台）`;
         }
       }
 
@@ -922,6 +1087,7 @@ window.Game = window.Game || {};
     hideStationLabels() {
       if (this.el.stationChest) this.el.stationChest.classList.add('hidden');
       if (this.el.stationBench) this.el.stationBench.classList.add('hidden');
+      if (this.el.stationBath) this.el.stationBath.classList.add('hidden');
     }
 
     clearLootLabels() {
@@ -1104,6 +1270,25 @@ window.Game = window.Game || {};
           : `<span class="station-sub">クラフト作業台</span><span class="key-hint-mini">[E]</span>`;
       } else {
         benchEl.classList.add('hidden');
+      }
+
+      const bathEl = this.el.stationBath;
+      if (bathEl && w.getBathWorldPos) {
+        const bathP = w.getBathWorldPos();
+        const dbath = Math.hypot(p.x - bathP.x, p.z - bathP.z);
+        const nearBath = p.insideHouse && dbath < 2.9 && dbath <= dc && dbath <= db;
+        const baths = projectToScreen(bathP, 1.65);
+        if (baths) {
+          bathEl.classList.remove('hidden');
+          bathEl.classList.toggle('active-prompt', nearBath);
+          bathEl.style.left = baths.x + 'px';
+          bathEl.style.top = baths.y + 'px';
+          bathEl.innerHTML = nearBath
+            ? `<span class="key-badge">E</span><span class="station-main">お風呂に入る</span>`
+            : `<span class="station-sub">🛁 お風呂</span><span class="key-hint-mini">[E]</span>`;
+        } else {
+          bathEl.classList.add('hidden');
+        }
       }
     }
 
@@ -1525,11 +1710,19 @@ window.Game = window.Game || {};
       const canRepair = h.hp < h.maxHp && this.game.inv.hasMaterials(repairCost, includeChest);
 
       let html = `
+        <div class="house-repair-all-row">
+          <div>
+            <strong style="color:#a8f5c0;font-size:12px;">🔧 拠点・周囲の建築物をワンクリック一括修理</strong>
+            <div style="font-size:10px;color:#b8d4c2;">傷んだ家・城壁・見張り台・窓壁・タレットをまとめて修復します</div>
+          </div>
+          <button id="btn-repair-all-base" class="voxel-btn voxel-btn-mini voxel-btn-green">まとめて修理</button>
+        </div>
         <div class="house-stat-card">
-          <h4>拠点：Lv.${cur.level} / 100「${cur.name}」</h4>
+          <h4>拠点：Lv.${cur.level} / ${G.HOUSE_LEVELS.length}「${cur.name}」</h4>
           <p style="margin:0 0 8px;font-size:11px;color:#cfd8e3;">${cur.desc}</p>
+          <p style="margin:0 0 8px;font-size:11px;color:#ffe382;">※ 家の最大耐久値は全レベル共通で <strong>${G.HOUSE_FIXED_MAX_HP.toLocaleString()}</strong> 固定です（周囲の城壁・2階建て見張り台・罠で守り抜こう！）</p>
           <div class="house-stat-grid">
-            <div><span>現在の耐久</span><strong>${Math.ceil(h.hp).toLocaleString()} / ${h.maxHp.toLocaleString()}</strong></div>
+            <div><span>現在の耐久（固定最大）</span><strong>${Math.ceil(h.hp).toLocaleString()} / ${h.maxHp.toLocaleString()}</strong></div>
             <div><span>拠点サイズ</span><strong>${cur.width.toFixed(1)}m × ${cur.depth.toFixed(1)}m</strong></div>
             <div><span>チェスト容量</span><strong>${cur.chestSlots} マス</strong></div>
             <div><span>照明ポール</span><strong>${cur.lightCount} 基</strong></div>
@@ -1547,21 +1740,18 @@ window.Game = window.Game || {};
         html += `
           <div class="upgrade-subblock">
             <div class="upgrade-next-line">
-              次：<strong>Lv.${next.level}「${next.name}」</strong>（耐久 ${next.maxHp.toLocaleString()} / チェスト ${next.chestSlots}）
+              次：<strong>Lv.${next.level}「${next.name}」</strong>（サイズ ${next.width.toFixed(1)}×${next.depth.toFixed(1)}m / チェスト ${next.chestSlots}マス / 耐久は6,000固定）
             </div>
             <div class="craft-costs" style="margin-top:6px;">${costHtml}</div>
             <div class="house-actions-row">
               <button id="btn-upgrade-house" class="voxel-btn voxel-btn-mini voxel-btn-primary" ${canUp ? '' : 'disabled'}>
-                拠点を Lv.${next.level} へ強化 (+1)
-              </button>
-              <button id="btn-upgrade-house-5" class="voxel-btn voxel-btn-mini" ${canUp ? '' : 'disabled'}>
-                最大+5まとめ強化
+                拠点を Lv.${next.level} へ拡張
               </button>
             </div>
           </div>
         `;
       } else {
-        html += `<div class="upgrade-subblock" style="color:#ffe382;">★ 拠点は最大 Lv.100「伝説の王城キャッスル」に到達しました！</div>`;
+        html += `<div class="upgrade-subblock" style="color:#ffe382;">★ 拠点は最大 Lv.${G.HOUSE_LEVELS.length}「${cur.name}」に到達しました！</div>`;
       }
       html += `</div>`;
 
@@ -1621,12 +1811,12 @@ window.Game = window.Game || {};
 
       this.el.houseUpgradeContent.innerHTML = html;
 
+      const btnRepAll = document.getElementById('btn-repair-all-base');
+      if (btnRepAll) btnRepAll.addEventListener('click', () => this.game.repairAllBase());
       const btnRep = document.getElementById('btn-repair-house');
       if (btnRep) btnRep.addEventListener('click', () => this.game.repairHouse());
       const btnUp = document.getElementById('btn-upgrade-house');
       if (btnUp) btnUp.addEventListener('click', () => this.game.upgradeHouse(1));
-      const btnUp5 = document.getElementById('btn-upgrade-house-5');
-      if (btnUp5) btnUp5.addEventListener('click', () => this.game.upgradeHouse(5));
 
       const btnRepW = document.getElementById('btn-repair-walls');
       if (btnRepW) btnRepW.addEventListener('click', () => this.game.repairPerimeterWalls());

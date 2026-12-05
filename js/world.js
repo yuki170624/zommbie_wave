@@ -10,8 +10,9 @@ window.Game = window.Game || {};
   class WorldManager {
     constructor(canvas) {
       this.canvas = canvas;
-      this.worldSize = 110;
-      this.halfWorld = this.worldSize / 2 - 3;
+      // Expanded Expedition Map (260m x 260m — over 5.5x larger area for true long-range scavenging!)
+      this.worldSize = 260;
+      this.halfWorld = this.worldSize / 2 - 4;
 
       this.scene = new THREE.Scene();
       this.scene.background = new THREE.Color(0x131d17);
@@ -128,7 +129,9 @@ window.Game = window.Game || {};
       this.casings = [];
       this.shockwaves = [];
       this.decals = [];
+      this.pins = [];
       this.cameraShake = 0;
+      this.duskFactor = 0; // 0 = bright day, 1 = orange sunset warning before night!
 
       // Placement ghost preview
       this.ghostGroup = new THREE.Group();
@@ -372,7 +375,10 @@ window.Game = window.Game || {};
       this.shockwaves = [];
       this.decals.forEach((dc) => this.scene.remove(dc.mesh));
       this.decals = [];
+      this.pins.forEach((pn) => this.scene.remove(pn.mesh));
+      this.pins = [];
       this.cameraShake = 0;
+      this.duskFactor = 0; // 0 = bright day, 1 = orange sunset warning before night!
 
       this.houseInside = false;
       this.houseBehind = false;
@@ -391,8 +397,9 @@ window.Game = window.Game || {};
       if (this.houseGroup) {
         this.scene.remove(this.houseGroup);
       }
-      this.houseLevelIndex = levelIndex;
-      const def = G.HOUSE_LEVELS[levelIndex];
+      const safeIdx = Math.max(0, Math.min(G.HOUSE_LEVELS.length - 1, levelIndex || 0));
+      this.houseLevelIndex = safeIdx;
+      const def = G.HOUSE_LEVELS[safeIdx];
       this.houseGroup = G.Voxels.createHouseMesh(def);
       this.scene.add(this.houseGroup);
 
@@ -506,25 +513,36 @@ window.Game = window.Game || {};
       applyMatFade(ud.roofMaterials, roofAlpha);
       applyMatFade(ud.shellMaterials, shellAlpha);
 
-      // Pulse interior station floor markers when player is inside house
+      // Pulse interior station floor markers when player is inside house (Chest / Bath / Workbench)
       if (ud.chestMarkerMat && ud.benchMarkerMat) {
         if (this.houseInside) {
           const dc = Math.hypot(playerPos.x - ud.chestPos.x, playerPos.z - ud.chestPos.z);
           const db = Math.hypot(playerPos.x - ud.benchPos.x, playerPos.z - ud.benchPos.z);
+          const dBath = ud.bathPos ? Math.hypot(playerPos.x - ud.bathPos.x, playerPos.z - ud.bathPos.z) : 99;
           const pulse = 0.5 + 0.5 * Math.sin(this.lightTime * 4.5);
-          const nearChest = dc < 3.0 && dc <= db;
-          const nearBench = db < 3.0 && db < dc;
+          const nearChest = dc < 2.8 && dc <= db && dc <= dBath;
+          const nearBath = dBath < 2.8 && dBath < dc && dBath <= db;
+          const nearBench = db < 2.8 && db < dc && db < dBath;
 
           ud.chestMarkerMat.opacity = nearChest ? 0.55 + pulse * 0.28 : 0.24;
           ud.chestMarkerMat.emissiveIntensity = nearChest ? 1.35 + pulse * 0.65 : 0.55;
 
           ud.benchMarkerMat.opacity = nearBench ? 0.58 + pulse * 0.28 : 0.28;
           ud.benchMarkerMat.emissiveIntensity = nearBench ? 1.55 + pulse * 0.75 : 0.7;
+
+          if (ud.bathMarkerMat) {
+            ud.bathMarkerMat.opacity = nearBath ? 0.6 + pulse * 0.28 : 0.26;
+            ud.bathMarkerMat.emissiveIntensity = nearBath ? 1.6 + pulse * 0.75 : 0.65;
+          }
         } else {
           ud.chestMarkerMat.opacity = 0.12;
           ud.chestMarkerMat.emissiveIntensity = 0.2;
           ud.benchMarkerMat.opacity = 0.12;
           ud.benchMarkerMat.emissiveIntensity = 0.2;
+          if (ud.bathMarkerMat) {
+            ud.bathMarkerMat.opacity = 0.12;
+            ud.bathMarkerMat.emissiveIntensity = 0.2;
+          }
         }
       }
     }
@@ -544,8 +562,15 @@ window.Game = window.Game || {};
       return this.houseGroup.userData.benchPos.clone();
     }
 
+    getBathWorldPos() {
+      if (!this.houseGroup || !this.houseGroup.userData.bathPos) return new THREE.Vector3(0, 0, -1.5);
+      return this.houseGroup.userData.bathPos.clone();
+    }
+
     spawnProps() {
+      // Base perimeter props + Distant Expedition Outposts (North, South, East, West military camps!)
       const placements = [
+        // Near base (with explosive red fuel barrels!)
         { kind: 'truck', x: -15, z: 7, rot: 0.1, r: 2.1 },
         { kind: 'truck', x: 16, z: -13, rot: 1.55, r: 2.1 },
         { kind: 'concrete', x: -10, z: 10, rot: 0, r: 1.1 },
@@ -554,11 +579,26 @@ window.Game = window.Game || {};
         { kind: 'concrete', x: 11, z: -10, rot: 0, r: 1.1 },
         { kind: 'red_barrel', x: -13, z: -5, rot: 0, r: 0.6 },
         { kind: 'red_barrel', x: 13, z: 5, rot: 0, r: 0.6 },
+        { kind: 'red_barrel', x: 0, z: 17, rot: 0, r: 0.6 },
+        { kind: 'red_barrel', x: 0, z: -17, rot: 0, r: 0.6 },
         { kind: 'blue_barrel', x: -8, z: -14, rot: 0, r: 0.6 },
         { kind: 'blue_barrel', x: 14, z: -6, rot: 0, r: 0.6 },
         { kind: 'crate', x: -14, z: 13, rot: 0.2, r: 0.8 },
         { kind: 'crate', x: 15, z: 12, rot: -0.15, r: 0.8 },
         { kind: 'crate', x: 8, z: -15, rot: 0.1, r: 0.8 },
+        // Far Military Expedition Outposts (~70-100m away)
+        { kind: 'truck', x: -78, z: -42, rot: 0.4, r: 2.1 },
+        { kind: 'crate', x: -73, z: -38, rot: 0.1, r: 0.8 },
+        { kind: 'red_barrel', x: -82, z: -45, rot: 0, r: 0.6 },
+        { kind: 'truck', x: 84, z: 52, rot: 1.9, r: 2.1 },
+        { kind: 'crate', x: 79, z: 48, rot: -0.2, r: 0.8 },
+        { kind: 'red_barrel', x: 88, z: 56, rot: 0, r: 0.6 },
+        { kind: 'truck', x: 68, z: -82, rot: -0.6, r: 2.1 },
+        { kind: 'crate', x: 64, z: -76, rot: 0.3, r: 0.8 },
+        { kind: 'red_barrel', x: 73, z: -85, rot: 0, r: 0.6 },
+        { kind: 'truck', x: -72, z: 86, rot: 2.2, r: 2.1 },
+        { kind: 'crate', x: -67, z: 81, rot: 0.1, r: 0.8 },
+        { kind: 'red_barrel', x: -77, z: 89, rot: 0, r: 0.6 },
       ];
       placements.forEach((p) => {
         const mesh = G.Voxels.createPropMesh(p.kind);
@@ -566,7 +606,6 @@ window.Game = window.Game || {};
         mesh.rotation.y = p.rot;
         this.scene.add(mesh);
         if (p.kind === 'concrete') {
-          // Make stone-like concrete blocks harvestable with a pickaxe!
           this.resources.push({
             type: 'rock',
             hasOre: false,
@@ -579,13 +618,21 @@ window.Game = window.Game || {};
             shake: 0,
           });
         } else {
-          this.props.push({ kind: p.kind, x: p.x, z: p.z, radius: p.r, mesh });
+          this.props.push({
+            id: Math.random().toString(36).slice(2),
+            kind: p.kind,
+            x: p.x,
+            z: p.z,
+            radius: p.r,
+            explosive: p.kind === 'red_barrel',
+            mesh,
+          });
         }
       });
     }
 
     spawnInitialResources() {
-      this.spawnResourceNodes(62, 44);
+      this.spawnResourceNodes(170, 115);
     }
 
     spawnResourceNodes(targetTrees, targetRocks) {
@@ -640,15 +687,15 @@ window.Game = window.Game || {};
               shake: 0,
             });
           } else {
+            // Farther expedition zones have much richer rare ores (sulfur & electronic crystals!)
+            const distFromBase = Math.hypot(x, z);
             const oRoll = Math.random();
-            const oreKind =
-              oRoll < 0.38
-                ? 'none'
-                : oRoll < 0.66
-                  ? 'iron'
-                  : oRoll < 0.84
-                    ? 'sulfur'
-                    : 'crystal';
+            let oreKind = 'none';
+            if (distFromBase > 65) {
+              oreKind = oRoll < 0.18 ? 'none' : oRoll < 0.44 ? 'iron' : oRoll < 0.72 ? 'sulfur' : 'crystal';
+            } else {
+              oreKind = oRoll < 0.40 ? 'none' : oRoll < 0.70 ? 'iron' : oRoll < 0.88 ? 'sulfur' : 'crystal';
+            }
             const mesh = G.Voxels.createRockMesh(oreKind);
             mesh.position.set(x, 0, z);
             mesh.rotation.y = Math.random() * Math.PI * 2;
@@ -708,18 +755,21 @@ window.Game = window.Game || {};
       this.ghostGroup.visible = true;
     }
 
-    canPlaceStructure(x, z) {
+    canPlaceStructure(x, z, buildType) {
       const b = this.houseBounds;
-      if (Math.abs(x) < b.hw + 1.4 && Math.abs(z) < b.hd + 1.4) return false;
-      if (Math.abs(x) > this.halfWorld - 2 || Math.abs(z) > this.halfWorld - 2) return false;
+      const pad = buildType === 'watchtower' ? 3.2 : 1.4;
+      if (Math.abs(x) < b.hw + pad && Math.abs(z) < b.hd + pad) return false;
+      if (Math.abs(x) > this.halfWorld - 3 || Math.abs(z) > this.halfWorld - 3) return false;
+      const minStructDist = buildType === 'watchtower' ? 3.4 : 1.65;
       for (const s of this.structures) {
-        if (Math.hypot(s.x - x, s.z - z) < 1.65) return false;
+        const req = s.isWatchtower ? Math.max(minStructDist, 3.2) : minStructDist;
+        if (Math.hypot(s.x - x, s.z - z) < req) return false;
       }
       for (const r of this.resources) {
-        if (Math.hypot(r.x - x, r.z - z) < r.radius + 0.9) return false;
+        if (Math.hypot(r.x - x, r.z - z) < r.radius + (buildType === 'watchtower' ? 2.2 : 0.9)) return false;
       }
       for (const p of this.props) {
-        if (Math.hypot(p.x - x, p.z - z) < p.radius + 0.9) return false;
+        if (Math.hypot(p.x - x, p.z - z) < p.radius + (buildType === 'watchtower' ? 2.2 : 0.9)) return false;
       }
       return true;
     }
@@ -736,7 +786,21 @@ window.Game = window.Game || {};
       mesh.rotation.y = rotY;
       this.scene.add(mesh);
 
-      const isWall = def.buildType === 'wood_wall' || def.buildType === 'stone_wall';
+      const isWall =
+        def.buildType === 'wood_wall' ||
+        def.buildType === 'stone_wall' ||
+        def.buildType === 'window_wall' ||
+        def.buildType === 'gate';
+      const isWatchtower = def.buildType === 'watchtower';
+      const isSearchlight = def.buildType === 'searchlight';
+      const isDecoy = def.buildType === 'decoy_trap';
+      const isTrap =
+        def.buildType === 'spike_trap' ||
+        def.buildType === 'bear_trap' ||
+        def.buildType === 'landmine' ||
+        def.buildType === 'barbed_wire' ||
+        def.buildType === 'shock_trap' ||
+        def.buildType === 'flame_trap';
       const maxHp = wallDef ? wallDef.maxHp : def.maxHp;
       const struct = {
         id: Math.random().toString(36).slice(2),
@@ -744,15 +808,17 @@ window.Game = window.Game || {};
         type: def.buildType,
         wallLevel: wallDef ? wallDef.level : 0,
         isWall,
-        isTrap:
-          def.buildType === 'spike_trap' ||
-          def.buildType === 'bear_trap' ||
-          def.buildType === 'landmine',
+        isWindowWall: def.buildType === 'window_wall',
+        isGate: def.buildType === 'gate',
+        isWatchtower,
+        isSearchlight,
+        isDecoy,
+        isTrap,
         isTurret: def.buildType === 'turret',
         x,
         z,
         rotY,
-        radius: isWall ? 1.05 : def.buildType === 'turret' ? 0.85 : 0.9,
+        radius: isWatchtower ? 2.45 : isWall ? 1.05 : def.buildType === 'turret' || isSearchlight || isDecoy ? 0.85 : 0.95,
         hp: maxHp,
         maxHp: maxHp,
         cooldown: 0,
@@ -895,6 +961,8 @@ window.Game = window.Game || {};
         resolveAABB(cp.x, cp.z, 0.85, 0.55);
         const bp = this.getBenchWorldPos();
         resolveAABB(bp.x, bp.z, 0.9, 0.58);
+        const bathP = this.getBathWorldPos();
+        resolveAABB(bathP.x, bathP.z, 0.95, 0.58);
       }
 
       for (const r of this.resources) {
@@ -921,8 +989,108 @@ window.Game = window.Game || {};
         }
       }
 
+      let insideAnyTower = false;
+      let targetPlayerY = 0;
+
       for (const s of this.structures) {
-        if (!s.isWall && !s.isTurret) continue;
+        // Gates allow players to walk right through, while blocking zombies!
+        if (s.isGate && isPlayer) {
+          if (s.mesh && s.mesh.userData.doorLeaf) {
+            const dGate = Math.hypot(entity.x - s.x, entity.z - s.z);
+            s.mesh.userData.doorLeaf.position.y = dGate < 2.2 ? 1.05 : 0;
+          }
+          continue;
+        }
+
+        // Two-Story Watchtower (1F walk-in firing bunker + Stairs + 2F elevated deck!)
+        if (s.isWatchtower) {
+          const cosT = Math.cos(s.rotY);
+          const sinT = Math.sin(s.rotY);
+          const relX = entity.x - s.x;
+          const relZ = entity.z - s.z;
+          // Local coordinates inside watchtower
+          let lx = relX * cosT - relZ * sinT;
+          let lz = relX * sinT + relZ * cosT;
+          const hw = 2.3;
+
+          if (!isPlayer) {
+            // Zombies cannot enter watchtower; collide cleanly with outer walls
+            const ex = hw + radius;
+            const ez = hw + radius;
+            if (Math.abs(lx) < ex && Math.abs(lz) < ez) {
+              const px = ex - Math.abs(lx);
+              const pz = ez - Math.abs(lz);
+              if (px < pz) lx = lx >= 0 ? ex : -ex;
+              else lz = lz >= 0 ? ez : -ez;
+              entity.x = s.x + lx * cosT + lz * sinT;
+              entity.z = s.z - lx * sinT + lz * cosT;
+            }
+            continue;
+          }
+
+          // Player interaction with Watchtower (1F bunker, stairs, and 2F!)
+          const curY = entity.y || 0;
+          const inFootprint = Math.abs(lx) < hw + radius && Math.abs(lz) < hw + radius;
+          if (inFootprint) {
+            const onStairs = lx >= 0.78 && lx <= 2.1 && lz >= -1.95 && lz <= 1.78;
+            if (curY >= 1.65) {
+              // On 2F Deck: keep inside battlements so player doesn't fall off; walk south onto stairs to descend!
+              insideAnyTower = true;
+              const deckMax = hw - 0.35;
+              if (lx < -deckMax) lx = -deckMax;
+              if (lx > deckMax) lx = deckMax;
+              if (lz < -deckMax) lz = -deckMax;
+              if (lz > deckMax) lz = deckMax;
+              if (onStairs && lz > -1.35) {
+                const frac = Math.max(0, Math.min(1, (1.68 - lz) / 3.25));
+                targetPlayerY = frac * 3.0;
+              } else {
+                targetPlayerY = 3.0;
+              }
+            } else {
+              // On 1F / Ground: walls on N/W/E & S-sides, open south doorway (|lx| < 0.85)
+              const tWall = 0.36;
+              const pushBox = (cx, cz, bx, bz) => {
+                const ddx = lx - cx;
+                const ddz = lz - cz;
+                const ppx = bx + radius - Math.abs(ddx);
+                const ppz = bz + radius - Math.abs(ddz);
+                if (ppx > 0 && ppz > 0) {
+                  if (ppx < ppz) lx += ddx >= 0 ? ppx : -ppx;
+                  else lz += ddz >= 0 ? ppz : -ppz;
+                }
+              };
+              pushBox(0, -hw + tWall / 2, hw, tWall / 2); // North
+              pushBox(-hw + tWall / 2, 0, tWall / 2, hw); // West
+              pushBox(hw - tWall / 2, 0, tWall / 2, hw); // East
+              pushBox(-hw + 0.72, hw - tWall / 2, 0.72, tWall / 2); // South-Left
+              pushBox(hw - 0.72, hw - tWall / 2, 0.72, tWall / 2); // South-Right
+
+              if (Math.abs(lx) < hw - 0.25 && Math.abs(lz) < hw - 0.25) {
+                insideAnyTower = true;
+                if (onStairs) {
+                  const frac = Math.max(0, Math.min(1, (1.68 - lz) / 3.25));
+                  targetPlayerY = frac * 3.0;
+                }
+              }
+            }
+            entity.x = s.x + lx * cosT + lz * sinT;
+            entity.z = s.z - lx * sinT + lz * cosT;
+          }
+
+          // Auto-hide 2F deck in top-down view when player is inside 1F so 1F bunker is clearly visible!
+          if (s.mesh && s.mesh.userData.floor2Group) {
+            const playerIn1F =
+              inFootprint &&
+              Math.abs(lx) < hw - 0.2 &&
+              Math.abs(lz) < hw - 0.2 &&
+              (entity.y || 0) < 1.6;
+            s.mesh.userData.floor2Group.visible = this.viewMode === 'fps' ? true : !playerIn1F;
+          }
+          continue;
+        }
+
+        if (!s.isWall && !s.isTurret && !s.isSearchlight && !s.isDecoy) continue;
         const dx = entity.x - s.x;
         const dz = entity.z - s.z;
         const dist = Math.hypot(dx, dz);
@@ -933,13 +1101,20 @@ window.Game = window.Game || {};
           entity.z += (dz / dist) * push;
         }
       }
+
+      if (isPlayer) {
+        const nextY = insideAnyTower ? targetPlayerY : 0;
+        const curY = entity.y || 0;
+        entity.y = Math.abs(nextY - curY) < 0.05 ? nextY : curY + (nextY - curY) * 0.35;
+      }
     }
 
-    // --- 2D Raycast against Solid Obstacles (Perimeter/Manual Walls, House Walls, Trucks) ---
-    // Ensures bullets, rockets & flames stop on walls/house and can damage them accurately!
-    raycastObstacle(ox, oz, dx, dz, maxDist) {
+    // --- 2D/Elevation-Aware Raycast against Solid Obstacles (Walls, House, Trucks, Explosive Barrels!) ---
+    // Supports shooting OVER walls from Watchtower 2F (shooterY >= 2.0) and THROUGH Window Walls & 1F Watchtower windows!
+    raycastObstacle(ox, oz, dx, dz, maxDist, shooterY, isPlayerShot) {
       let best = null;
       let bestT = maxDist;
+      const highGround = (shooterY || 0) >= 2.0;
 
       // Helper: 2D ray vs axis-aligned box [cx-hx, cx+hx] x [cz-hz, cz+hz]
       const intersectAABB = (rx, rz, rdx, rdz, cx, cz, hx, hz) => {
@@ -984,11 +1159,11 @@ window.Game = window.Game || {};
       const doorHalf = b.doorW / 2;
       const sideW = Math.max(0.1, (b.hw * 2 - doorHalf * 2) / 2);
       const houseBoxes = [
-        [0, -b.hd + wallT / 2, b.hw, wallT / 2], // North
-        [-b.hw + wallT / 2, 0, wallT / 2, b.hd], // West
-        [b.hw - wallT / 2, 0, wallT / 2, b.hd],  // East
-        [-(b.hw - sideW / 2), b.hd - wallT / 2, sideW / 2, wallT / 2], // South-Left
-        [b.hw - sideW / 2, b.hd - wallT / 2, sideW / 2, wallT / 2],    // South-Right
+        [0, -b.hd + wallT / 2, b.hw, wallT / 2],
+        [-b.hw + wallT / 2, 0, wallT / 2, b.hd],
+        [b.hw - wallT / 2, 0, wallT / 2, b.hd],
+        [-(b.hw - sideW / 2), b.hd - wallT / 2, sideW / 2, wallT / 2],
+        [b.hw - sideW / 2, b.hd - wallT / 2, sideW / 2, wallT / 2],
       ];
       for (const [cx, cz, hx, hz] of houseBoxes) {
         const t = intersectAABB(ox, oz, dx, dz, cx, cz, hx, hz);
@@ -998,40 +1173,76 @@ window.Game = window.Game || {};
         }
       }
 
-      // 2) Placed Walls (Oriented Bounding Box in wall local space!)
-      for (const s of this.structures) {
-        if (!s.isWall) continue;
-        const c = Math.cos(-s.rotY);
-        const sn = Math.sin(-s.rotY);
-        const relX = ox - s.x;
-        const relZ = oz - s.z;
-        const lox = relX * c - relZ * sn;
-        const loz = relX * sn + relZ * c;
-        const ldx = dx * c - dz * sn;
-        const ldz = dx * sn + dz * c;
-        const t = intersectAABB(lox, loz, ldx, ldz, 0, 0, 1.15, 0.48);
-        if (t > 0 && t < bestT) {
-          bestT = t;
-          best = { kind: 'wall', dist: t, x: ox + dx * t, z: oz + dz * t, struct: s };
+      // 2) Placed Walls (High ground shoots over ground walls! Window Walls let player shots pass right through!)
+      if (!highGround) {
+        for (const s of this.structures) {
+          if (!s.isWall) continue;
+          if (s.isWindowWall && isPlayerShot) continue; // One-way firing slit for player!
+          const c = Math.cos(s.rotY);
+          const sn = Math.sin(s.rotY);
+          const relX = ox - s.x;
+          const relZ = oz - s.z;
+          const lox = relX * c - relZ * sn;
+          const loz = relX * sn + relZ * c;
+          const ldx = dx * c - dz * sn;
+          const ldz = dx * sn + dz * c;
+          const t = intersectAABB(lox, loz, ldx, ldz, 0, 0, 1.15, 0.48);
+          if (t > 0 && t < bestT) {
+            bestT = t;
+            best = { kind: 'wall', dist: t, x: ox + dx * t, z: oz + dz * t, struct: s };
+          }
         }
       }
 
-      // 3) Solid Props (Trucks)
+      // 3) Solid Props (Trucks & Shootable Explosive Red Barrels!)
       for (const pr of this.props) {
-        if (pr.kind !== 'truck') continue;
+        if (pr.kind !== 'truck' && !pr.explosive) continue;
+        if (highGround && pr.kind === 'truck') continue;
         const vx = pr.x - ox;
         const vz = pr.z - oz;
         const proj = vx * dx + vz * dz;
         if (proj > 0.1 && proj < bestT) {
           const perp = Math.abs(vx * dz - vz * dx);
-          if (perp < pr.radius * 0.85) {
+          if (perp < pr.radius * (pr.explosive ? 1.15 : 0.85)) {
             bestT = proj;
-            best = { kind: 'prop', dist: proj, x: ox + dx * proj, z: oz + dz * proj };
+            best = {
+              kind: pr.explosive ? 'barrel' : 'prop',
+              dist: proj,
+              x: ox + dx * proj,
+              z: oz + dz * proj,
+              prop: pr,
+            };
           }
         }
       }
 
       return best;
+    }
+
+    // --- Quick Ping 3D Beacon & Noise Ripple Ring ---
+    spawnPing(x, z, label, colorHex) {
+      const mesh = G.Voxels.createPingMesh(colorHex || 0x4cc9ff);
+      mesh.position.set(x, 0, z);
+      this.scene.add(mesh);
+      const entry = {
+        id: Math.random().toString(36).slice(2),
+        x,
+        z,
+        label: label || 'ピン',
+        life: 12.0,
+        maxLife: 12.0,
+        mesh,
+      };
+      this.pins.push(entry);
+      if (this.pins.length > 8) {
+        const old = this.pins.shift();
+        this.scene.remove(old.mesh);
+      }
+      return entry;
+    }
+
+    spawnNoiseRing(x, z, radius) {
+      this.spawnShockwaveRing(x, 0.14, z, 0xdceeff, Math.min(24, radius * 0.55), 0.36);
     }
 
     // --- VFX: Camera Shake, Shell Casings, Shockwaves, Explosions, Slash Arcs, Decals & Directional Particles ---
@@ -1396,6 +1607,10 @@ window.Game = window.Game || {};
       this.targetNight = isNight ? 1 : 0;
     }
 
+    setDuskFactor(dusk) {
+      this.duskFactor = Math.max(0, Math.min(1, dusk || 0));
+    }
+
     isPointInNightVision(x, z, extraRadius) {
       // During daytime or transition below threshold, everything is visible
       if (this.nightFactor < 0.25) return true;
@@ -1418,6 +1633,20 @@ window.Game = window.Game || {};
       if (dist <= v.range + pad && dist > 0.0001) {
         const cosAng = (dx * v.dirX + dz * v.dirZ) / dist;
         if (cosAng >= v.cosHalf - 0.06) return true;
+      }
+
+      // 4) Player-built Searchlight Towers reveal zombies in their beam even outside personal FOV!
+      for (let i = 0; i < this.structures.length; i++) {
+        const st = this.structures[i];
+        if (!st.isSearchlight || st.hp <= 0) continue;
+        const sdx = x - st.x;
+        const sdz = z - st.z;
+        const sdist = Math.hypot(sdx, sdz);
+        if (sdist <= 27 + pad && sdist > 0.01) {
+          const fx = Math.sin(st.rotY);
+          const fz = Math.cos(st.rotY);
+          if ((sdx * fx + sdz * fz) / sdist >= 0.82) return true;
+        }
       }
       return false;
     }
@@ -1491,32 +1720,37 @@ window.Game = window.Game || {};
       this.nightFactor += (this.targetNight - this.nightFactor) * Math.min(1, dt * 1.4);
       const nf = this.nightFactor;
 
-      // Restrained, clear Ambient & Hemisphere light (lower glare, clean contrast)
-      const dayAmb = new THREE.Color(0xdbe8d6);
+      // Restrained, clear Ambient & Hemisphere light + Warm Orange Sunset Dusk Transition!
+      const dusk = this.duskFactor * (1 - nf);
+      const dayAmb = new THREE.Color(0xdbe8d6).lerp(new THREE.Color(0xe69a68), dusk * 0.72);
       const nightAmb = new THREE.Color(0x4b6a99);
       this.ambientLight.color.copy(dayAmb).lerp(nightAmb, nf);
-      this.ambientLight.intensity = 0.36 - nf * 0.22;
+      this.ambientLight.intensity = 0.36 - dusk * 0.06 - nf * 0.22;
 
-      this.hemiLight.color.setHex(0xc8e4ff).lerp(new THREE.Color(0x4a70b0), nf);
+      this.hemiLight.color.setHex(0xc8e4ff).lerp(new THREE.Color(0xff9c5c), dusk * 0.8).lerp(new THREE.Color(0x4a70b0), nf);
       this.hemiLight.groundColor.setHex(0x364429).lerp(new THREE.Color(0x111a22), nf);
       this.hemiLight.intensity = 0.44 - nf * 0.26;
 
-      // Dynamic Sun / Moon light with softer peak brightness
-      const sunCol = new THREE.Color(0xffecc2).lerp(new THREE.Color(0x8db6f2), nf);
+      // Dynamic Sun / Moon light with golden sunset tint when dusk approaches
+      const sunCol = new THREE.Color(0xffecc2)
+        .lerp(new THREE.Color(0xff7d38), dusk * 0.85)
+        .lerp(new THREE.Color(0x8db6f2), nf);
       this.sunLight.color.copy(sunCol);
-      this.sunLight.intensity = 0.88 - nf * 0.56;
+      this.sunLight.intensity = 0.88 - dusk * 0.16 - nf * 0.56;
 
       // Gentle opposing rim/fill light
       this.fillLight.intensity = 0.16 - nf * 0.08;
 
-      // In FPS mode, horizon & sky are visible — render atmospheric day sky / deep night sky!
-      const daySky = isFps ? 0x5c8099 : 0x121d14;
-      const nightSky = isFps ? 0x060b14 : 0x05090d;
-      const bgCol = new THREE.Color(daySky).lerp(new THREE.Color(nightSky), nf);
+      // In FPS mode, horizon & sky are visible — render day sky -> sunset orange -> deep night sky!
+      const daySky = isFps
+        ? new THREE.Color(0x5c8099).lerp(new THREE.Color(0xb85834), dusk * 0.85)
+        : new THREE.Color(0x121d14).lerp(new THREE.Color(0x2b1a14), dusk * 0.75);
+      const nightSky = new THREE.Color(isFps ? 0x060b14 : 0x05090d);
+      const bgCol = daySky.lerp(nightSky, nf);
       this.scene.background = bgCol;
       this.scene.fog.color.copy(bgCol);
       this.scene.fog.near = isFps ? 26 - nf * 10 : 36 - nf * 10;
-      this.scene.fog.far = isFps ? 88 - nf * 38 : 78 - nf * 26;
+      this.scene.fog.far = isFps ? 96 - nf * 42 : 84 - nf * 28;
 
       // Base spotlight poles & interior lamp (toned down for eye comfort)
       if (this.houseGroup) {
@@ -1552,14 +1786,16 @@ window.Game = window.Game || {};
         shakeZ = (Math.random() - 0.5) * 2 * amp;
       }
 
+      const playerY = playerPos.y || 0;
       if (isFps) {
         const pitch = fpsState.pitch || 0;
         const walkP = fpsState.walkPhase || 0;
         const bobAmp = fpsState.moving ? (fpsState.isAiming ? 0.018 : 0.042) : 0;
         const bobY = Math.sin(walkP * 2) * bobAmp;
         const bobX = Math.cos(walkP) * bobAmp * 0.6;
+        const eyeOffset = fpsState.downed ? 0.55 : 1.58;
 
-        this.camera.position.set(playerPos.x, 1.58 + bobY, playerPos.z);
+        this.camera.position.set(playerPos.x, playerY + eyeOffset + bobY, playerPos.z);
         this.camera.rotation.order = 'YXZ';
         this.camera.rotation.y = playerYaw + Math.PI + shakeX * 0.04;
         this.camera.rotation.x = Math.max(-1.28, Math.min(1.28, pitch + shakeZ * 0.04));
@@ -1625,15 +1861,15 @@ window.Game = window.Game || {};
           this.camera.updateProjectionMatrix();
         }
         const targetCamX = playerPos.x + this.camOffset.x;
-        const targetCamY = this.camOffset.y;
+        const targetCamY = this.camOffset.y + playerY * 0.85;
         const targetCamZ = playerPos.z + this.camOffset.z;
         this.camera.position.x += (targetCamX - this.camera.position.x) * Math.min(1, dt * 8);
         this.camera.position.y += (targetCamY - this.camera.position.y) * Math.min(1, dt * 8);
         this.camera.position.z += (targetCamZ - this.camera.position.z) * Math.min(1, dt * 8);
         const lookX = this.camera.position.x + shakeX;
         const lookZ = this.camera.position.z - this.camOffset.z + shakeZ;
-        this.camera.lookAt(lookX, 0, lookZ);
-        this.focusTarget.set(playerPos.x, 0.85, playerPos.z);
+        this.camera.lookAt(lookX, playerY, lookZ);
+        this.focusTarget.set(playerPos.x, playerY + 0.85, playerPos.z);
       }
 
       // Update House See-Through when player walks behind house!
@@ -1741,8 +1977,11 @@ window.Game = window.Game || {};
         });
       }
 
-      // Resource hit shake animation
+      // Resource hit shake & distance culling for high FPS across the huge 260m map!
       for (const r of this.resources) {
+        const dRes = Math.hypot(r.x - playerPos.x, r.z - playerPos.z);
+        r.mesh.visible = dRes < 78;
+        if (!r.mesh.visible) continue;
         if (r.shake > 0) {
           r.shake = Math.max(0, r.shake - dt * 6);
           r.mesh.position.x = r.x + Math.sin(r.shake * 40) * 0.12 * r.shake;
@@ -1750,6 +1989,37 @@ window.Game = window.Game || {};
         } else {
           r.mesh.position.x = r.x;
           r.mesh.position.z = r.z;
+        }
+      }
+
+      // Searchlight tower beam brightness at night
+      for (let i = 0; i < this.structures.length; i++) {
+        const st = this.structures[i];
+        if (st.isSearchlight && st.mesh && st.mesh.userData.beamLight) {
+          st.mesh.userData.beamLight.intensity = 0.25 + nf * 2.4;
+          if (st.mesh.userData.lightCone) {
+            st.mesh.userData.lightCone.material.opacity = 0.03 + nf * 0.12;
+          }
+        }
+      }
+
+      // Tactical Quick Pins animation & expiration
+      for (let i = this.pins.length - 1; i >= 0; i--) {
+        const pn = this.pins[i];
+        pn.life -= dt;
+        if (pn.life <= 0) {
+          this.scene.remove(pn.mesh);
+          this.pins.splice(i, 1);
+          continue;
+        }
+        const ud = pn.mesh.userData;
+        if (ud.diamond) {
+          ud.diamond.rotation.y += dt * 3.0;
+          ud.diamond.position.y = 2.2 + Math.sin(this.lightTime * 5) * 0.25;
+        }
+        if (ud.ring) {
+          const s = 1 + Math.sin(this.lightTime * 6) * 0.2;
+          ud.ring.scale.set(s, s, 1);
         }
       }
 

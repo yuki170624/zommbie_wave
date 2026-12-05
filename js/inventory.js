@@ -127,9 +127,33 @@ window.Game = window.Game || {};
       if (att.mag && G.ITEMS[att.mag]) {
         magSize = Math.round(magSize * (G.ITEMS[att.mag].magMult || 1));
       }
+      let noiseMult = 1.0;
+      let suppressed = false;
       if (att.muzzle && G.ITEMS[att.muzzle]) {
-        damage = Math.round(damage * (G.ITEMS[att.muzzle].damageMult || 1));
+        const mDef = G.ITEMS[att.muzzle];
+        if (mDef.damageMult) damage = Math.round(damage * mDef.damageMult);
+        if (mDef.spreadMult) spread *= mDef.spreadMult;
+        if (mDef.noiseMult) {
+          noiseMult *= mDef.noiseMult;
+          suppressed = true;
+        }
       }
+
+      const defaultNoise =
+        def.id === 'crossbow'
+          ? 4.5
+          : def.special === 'rocket'
+            ? 38
+            : def.special === 'grenade'
+              ? 34
+              : def.id === 'shotgun' || def.id === 'lmg' || def.id === 'railgun'
+                ? 28
+                : def.id === 'rifle' || def.id === 'marksman'
+                  ? 24
+                  : def.id === 'smg'
+                    ? 19
+                    : 16;
+      const noiseRange = +(Math.max(3.5, (def.noiseRange || defaultNoise) * noiseMult)).toFixed(1);
 
       return {
         level: lv,
@@ -148,6 +172,8 @@ window.Game = window.Game || {};
         auto: !!def.auto,
         ammoType: def.ammoType,
         hasLight,
+        noiseRange,
+        suppressed,
       };
     }
 

@@ -2057,3 +2057,125 @@ body.playing-cursor #game-canvas {
   box-shadow: 0 0 10px rgba(255, 58, 42, 0.55);
 }
 
+.peer-name-tag.downed {
+  background: rgba(54, 14, 14, 0.94);
+  border: 1.5px solid #ff7a42;
+  color: #ffd88a;
+  box-shadow: 0 0 12px rgba(255, 110, 48, 0.65);
+}
+
+/* Stamina, Scent/Hygiene & Bath HUD */
+.stamina-bar-wrap {
+  height: 6px;
+  margin-top: 4px;
+}
+
+.stamina-fill {
+  background: linear-gradient(90deg, #2d95c9, #6ee2ff);
+}
+
+.hud-scent-badge {
+  margin-top: 5px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid #3c5460;
+  background: rgba(16, 26, 32, 0.9);
+  color: #a8ebff;
+}
+
+.hud-scent-badge.mild {
+  border-color: #9e8a38;
+  background: rgba(40, 34, 14, 0.9);
+  color: #ffe382;
+}
+
+.hud-scent-badge.smelly {
+  border-color: #c96828;
+  background: rgba(48, 24, 12, 0.92);
+  color: #ffb066;
+}
+
+.hud-scent-badge.stinky {
+  border-color: #b83c2a;
+  background: rgba(54, 16, 14, 0.95);
+  color: #ff9484;
+  box-shadow: 0 0 8px rgba(224, 72, 52, 0.45);
+}
+
+.bath-bar-wrap {
+  height: 14px;
+  margin-top: 5px;
+}
+
+.bath-fill {
+  background: linear-gradient(90deg, #32a8d9, #9ef2ff);
+}
+
+/* Dusk Day Badge */
+.day-badge.dusk {
+  background: #b85420;
+  border-color: #ffb266;
+  color: #fff6e6;
+}
+
+/* Top-Center Directional Compass Strip */
+.compass-strip {
+  position: relative;
+  width: 390px;
+  max-width: 90vw;
+  height: 24px;
+  margin-top: 4px;
+  background: rgba(14, 18, 22, 0.84);
+  border: 1.5px solid #35414d;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 8px;
+  overflow: hidden;
+  font-size: 11px;
+}
+
+.compass-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  background: rgba(24, 30, 38, 0.92);
+  border: 1px solid #485664;
+  color: #dce6f0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.compass-chip.home { border-color: #55d46e; color: #b8f5ca; }
+.compass-chip.airdrop { border-color: #ff6248; color: #ffb3a6; }
+.compass-chip.deathbag { border-color: #ffd54f; color: #fff0a8; }
+.compass-chip.ping { border-color: #45d4ff; color: #b5f0ff; }
+.compass-chip.peer { border-color: #5c9eff; color: #cfe2ff; }
+.compass-chip.downed { border-color: #ff4538; color: #ff9c94; background: rgba(66, 16, 14, 0.95); }
+
+/* Downed Status Banner */
+.status-banner.downed {
+  background: rgba(52, 16, 14, 0.95);
+  border-color: #ff6b42;
+  color: #ffe2b8;
+  box-shadow: 0 0 18px rgba(255, 86, 48, 0.55);
+}
+
+.house-repair-all-row {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  background: rgba(22, 42, 30, 0.9);
+  border: 2px solid #439c5d;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+
