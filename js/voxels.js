@@ -2162,8 +2162,215 @@ window.Game = window.Game || {};
         emissive: 0xffb82e,
         emissiveIntensity: 3.0,
       }));
+    } else if (type === 'steel_wall') {
+      // Heavy Standalone Forged Steel Wall (1,650 HP!)
+      g.add(makeBox(2.22, 1.85, 0.78, 0x455361, 0, 0.925, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(2.28, 0.24, 0.88, 0x2f3a45, 0, 1.84, 0, true, { preset: 'metal' }));
+      g.add(makeBox(2.28, 0.22, 0.86, 0x2f3a45, 0, 0.14, 0, true, { preset: 'metal' }));
+      g.add(makeBox(2.05, 0.16, 0.84, 0x708294, 0, 1.0, 0, false, { preset: 'metal' }));
+      [-0.85, 0, 0.85].forEach((rx) => {
+        g.add(makeBox(0.14, 0.14, 0.86, 0xc2ced9, rx, 1.48, 0, false, { preset: 'metal' }));
+        g.add(makeBox(0.14, 0.14, 0.86, 0xc2ced9, rx, 0.52, 0, false, { preset: 'metal' }));
+      });
     }
     return g;
+  }
+
+  // --- Wild Exploreable House / POI (7DTD Style Enterable Buildings across the 900m World!) ---
+  function createWildHouseMesh(variant, w, d, wallH) {
+    const g = new THREE.Group();
+    const hw = w / 2;
+    const hd = d / 2;
+    const h = wallH || 3.0;
+    const doorW = 2.0;
+    const wallT = 0.42;
+
+    const styles = {
+      cabin: {
+        wall: 0x7c5a3c,
+        trim: 0x4f3824,
+        floor: 0x5c4630,
+        roof: 0x473324,
+        preset: 'wood',
+        accent: 0xc2935b,
+      },
+      clinic: {
+        wall: 0xcfd6dc,
+        trim: 0x3b7a8c,
+        floor: 0x9aa6b0,
+        roof: 0x3b5866,
+        preset: 'stone',
+        accent: 0xd94238,
+      },
+      garage: {
+        wall: 0x586470,
+        trim: 0x39434d,
+        floor: 0x4d5257,
+        roof: 0x3a424a,
+        preset: 'paintedMetal',
+        accent: 0xd99b38,
+      },
+      shop: {
+        wall: 0x9c654d,
+        trim: 0x52392e,
+        floor: 0x786d60,
+        roof: 0x424a52,
+        preset: 'stone',
+        accent: 0x45a365,
+      },
+      bunker: {
+        wall: 0x4b5748,
+        trim: 0x323b30,
+        floor: 0x444a45,
+        roof: 0x343d32,
+        preset: 'stone',
+        accent: 0xe6b84c,
+      },
+    };
+    const st = styles[variant] || styles.cabin;
+
+    // Floor slab
+    g.add(makeBox(w - 0.1, 0.16, d - 0.1, st.floor, 0, 0.08, 0, false, { preset: 'stone' }));
+
+    // North wall
+    g.add(makeBox(w, h, wallT, st.wall, 0, h / 2, -hd + wallT / 2, true, { preset: st.preset }));
+    // West & East walls
+    g.add(makeBox(wallT, h, d, st.wall, -hw + wallT / 2, h / 2, 0, true, { preset: st.preset }));
+    g.add(makeBox(wallT, h, d, st.wall, hw - wallT / 2, h / 2, 0, true, { preset: st.preset }));
+
+    // South wall with central doorway opening
+    const sideW = Math.max(0.5, (w - doorW) / 2);
+    g.add(makeBox(sideW, h, wallT, st.wall, -(hw - sideW / 2), h / 2, hd - wallT / 2, true, { preset: st.preset }));
+    g.add(makeBox(sideW, h, wallT, st.wall, hw - sideW / 2, h / 2, hd - wallT / 2, true, { preset: st.preset }));
+    // Door lintel & frame posts
+    g.add(makeBox(doorW + 0.3, 0.65, wallT + 0.08, st.trim, 0, h - 0.32, hd - wallT / 2, true, { preset: 'wood' }));
+    g.add(makeBox(0.22, h, wallT + 0.12, st.trim, -doorW / 2, h / 2, hd - wallT / 2, false, { preset: 'wood' }));
+    g.add(makeBox(0.22, h, wallT + 0.12, st.trim, doorW / 2, h / 2, hd - wallT / 2, false, { preset: 'wood' }));
+
+    // Corner pillars & decorative facade accents
+    [
+      [-hw + 0.2, -hd + 0.2],
+      [hw - 0.2, -hd + 0.2],
+      [-hw + 0.2, hd - 0.2],
+      [hw - 0.2, hd - 0.2],
+    ].forEach(([cx, cz]) => {
+      g.add(makeBox(0.5, h + 0.1, 0.5, st.trim, cx, h / 2, cz, true, { preset: st.preset }));
+    });
+
+    // Variant-specific signage on south facade so player instantly recognizes what building it is!
+    if (variant === 'clinic') {
+      g.add(makeBox(0.32, 1.05, 0.16, 0xd94238, 0, h - 0.25, hd + 0.14, false, { preset: 'glow', emissive: 0xd94238, emissiveIntensity: 0.7 }));
+      g.add(makeBox(1.05, 0.32, 0.16, 0xd94238, 0, h - 0.25, hd + 0.14, false, { preset: 'glow', emissive: 0xd94238, emissiveIntensity: 0.7 }));
+    } else if (variant === 'shop') {
+      // Striped store awning above doorway
+      g.add(makeBox(w - 0.6, 0.18, 1.05, st.accent, 0, h - 0.38, hd + 0.45, true, { preset: 'fabric' }));
+    } else if (variant === 'bunker') {
+      g.add(makeBox(w + 0.2, 0.35, 0.35, 0x8a7d5e, 0, 0.18, hd + 0.35, true, { preset: 'fabric' }));
+      g.add(makeBox(1.4, 0.24, 0.14, 0xe6b84c, 0, h - 0.26, hd + 0.12, false, { preset: 'paintedMetal' }));
+    } else if (variant === 'garage') {
+      g.add(makeBox(doorW + 0.8, 0.28, 0.2, 0xd99b38, 0, h - 0.25, hd + 0.12, false, { preset: 'paintedMetal' }));
+    }
+
+    // Removable roof group (auto-hides in Top-Down mode when player walks inside!)
+    const roofGroup = new THREE.Group();
+    if (variant === 'bunker' || variant === 'garage' || variant === 'clinic') {
+      roofGroup.add(makeBox(w + 0.35, 0.34, d + 0.35, st.roof, 0, h + 0.16, 0, true, { preset: st.preset }));
+      // Low parapet trim
+      roofGroup.add(makeBox(w + 0.35, 0.28, 0.28, st.trim, 0, h + 0.42, -hd, false, { preset: st.preset }));
+      roofGroup.add(makeBox(w + 0.35, 0.28, 0.28, st.trim, 0, h + 0.42, hd, false, { preset: st.preset }));
+    } else {
+      // Stepped voxel gable roof
+      roofGroup.add(makeBox(w + 0.6, 0.32, d + 0.6, st.roof, 0, h + 0.15, 0, true, { preset: 'wood' }));
+      roofGroup.add(makeBox(w - 0.6, 0.36, d - 0.4, st.roof, 0, h + 0.48, 0, true, { preset: 'wood' }));
+      roofGroup.add(makeBox(w - 2.0, 0.36, d - 1.2, st.trim, 0, h + 0.82, 0, true, { preset: 'wood' }));
+    }
+    g.add(roofGroup);
+
+    g.userData = { roofGroup, variant, hw, hd, doorW };
+    return g;
+  }
+
+  // --- Lootable Furniture Mesh for Wild Houses (Shelf, Chest, Weapon Locker, Med Cabinet, Tool Cabinet!) ---
+  function createFurnitureMesh(kind) {
+    const g = new THREE.Group();
+    const lootedParts = [];
+
+    if (kind === 'shelf') {
+      // Wooden bookcase / supply shelf with items on shelves
+      g.add(makeBox(1.5, 1.75, 0.62, 0x7a5634, 0, 0.875, 0, true, { preset: 'wood' }));
+      g.add(makeBox(1.36, 0.44, 0.56, 0x3b2a1a, 0, 1.38, 0.08, false, { preset: 'wood' }));
+      g.add(makeBox(1.36, 0.44, 0.56, 0x3b2a1a, 0, 0.82, 0.08, false, { preset: 'wood' }));
+      g.add(makeBox(1.36, 0.4, 0.56, 0x3b2a1a, 0, 0.3, 0.08, false, { preset: 'wood' }));
+      // Little cloth bundles & supply boxes sitting on shelves (vanish when looted!)
+      const p1 = makeBox(0.36, 0.24, 0.34, 0xd8ccb8, -0.36, 1.32, 0.12, false, { preset: 'fabric' });
+      const p2 = makeBox(0.32, 0.28, 0.32, 0xc97b38, 0.32, 1.34, 0.12, false, { preset: 'matte' });
+      const p3 = makeBox(0.4, 0.22, 0.34, 0x5ec9e6, -0.1, 0.76, 0.12, false, { preset: 'paintedMetal' });
+      g.add(p1, p2, p3);
+      lootedParts.push(p1, p2, p3);
+    } else if (kind === 'crate_box') {
+      // Sturdy wooden/iron loot chest
+      g.add(makeBox(1.35, 0.82, 0.88, 0x825c38, 0, 0.41, 0, true, { preset: 'wood' }));
+      const lid = makeBox(1.42, 0.18, 0.94, 0x6b4a2b, 0, 0.86, 0, true, { preset: 'wood' });
+      const clasp = makeBox(0.24, 0.24, 0.12, 0xe6be5c, 0, 0.76, 0.46, false, { preset: 'gold' });
+      g.add(lid, clasp);
+      lootedParts.push(clasp);
+    } else if (kind === 'weapon_locker') {
+      // Tall military green weapon locker
+      g.add(makeBox(1.15, 2.0, 0.72, 0x3e5241, 0, 1.0, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(1.0, 1.82, 0.08, 0x4d6651, 0, 1.0, 0.35, false, { preset: 'paintedMetal' }));
+      const stripe = makeBox(0.88, 0.18, 0.1, 0xf2c549, 0, 1.56, 0.38, false, { preset: 'gold' });
+      const handle = makeBox(0.1, 0.28, 0.12, 0xc8d4de, 0.32, 1.02, 0.4, false, { preset: 'metal' });
+      g.add(stripe, handle);
+      lootedParts.push(stripe);
+    } else if (kind === 'med_cabinet') {
+      // White medical supply cabinet with red cross
+      g.add(makeBox(1.15, 1.68, 0.64, 0xdce4eb, 0, 0.84, 0, true, { preset: 'paintedMetal' }));
+      const c1 = makeBox(0.16, 0.56, 0.08, 0xd94238, 0, 1.15, 0.33, false, { preset: 'paintedMetal' });
+      const c2 = makeBox(0.56, 0.16, 0.08, 0xd94238, 0, 1.15, 0.33, false, { preset: 'paintedMetal' });
+      g.add(c1, c2);
+      lootedParts.push(c1, c2);
+    } else {
+      // Red steel mechanic's tool cabinet
+      g.add(makeBox(1.35, 1.25, 0.72, 0xb83c2e, 0, 0.625, 0, true, { preset: 'paintedMetal' }));
+      g.add(makeBox(1.4, 0.12, 0.78, 0x3a424a, 0, 1.26, 0, true, { preset: 'metal' }));
+      [0.32, 0.64, 0.96].forEach((dy) => {
+        const bar = makeBox(1.02, 0.08, 0.08, 0xdce4eb, 0, dy, 0.38, false, { preset: 'metal' });
+        g.add(bar);
+        lootedParts.push(bar);
+      });
+    }
+
+    // Subtle floating golden loot indicator diamond above unlooted furniture
+    const markerCol =
+      kind === 'weapon_locker'
+        ? 0xffd54f
+        : kind === 'med_cabinet'
+          ? 0x55ff88
+          : kind === 'tool_cabinet'
+            ? 0xff9d3b
+            : 0x78dcff;
+    const marker = makeBox(0.24, 0.24, 0.24, markerCol, 0, kind === 'weapon_locker' ? 2.38 : 2.05, 0, false, {
+      preset: 'glow',
+      emissive: markerCol,
+      emissiveIntensity: 2.6,
+    });
+    marker.rotation.set(Math.PI / 4, Math.PI / 4, 0);
+    g.add(marker);
+
+    g.userData = { kind, marker, lootedParts };
+    return g;
+  }
+
+  function setFurnitureLootedVisual(mesh, looted) {
+    if (!mesh || !mesh.userData) return;
+    if (mesh.userData.marker) {
+      mesh.userData.marker.visible = !looted;
+    }
+    if (mesh.userData.lootedParts) {
+      for (let i = 0; i < mesh.userData.lootedParts.length; i++) {
+        mesh.userData.lootedParts[i].visible = !looted;
+      }
+    }
   }
 
   // --- Military Supply Airdrop Crate (Tall Red Smoke Beacon!) ---
@@ -2444,6 +2651,9 @@ window.Game = window.Game || {};
     createPropMesh,
     createHouseMesh,
     createStructureMesh,
+    createWildHouseMesh,
+    createFurnitureMesh,
+    setFurnitureLootedVisual,
     createAirdropMesh,
     createDeathBagMesh,
     createPingMesh,

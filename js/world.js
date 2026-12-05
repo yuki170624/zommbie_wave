@@ -10,9 +10,9 @@ window.Game = window.Game || {};
   class WorldManager {
     constructor(canvas) {
       this.canvas = canvas;
-      // Expanded Expedition Map (260m x 260m — over 5.5x larger area for true long-range scavenging!)
-      this.worldSize = 260;
-      this.halfWorld = this.worldSize / 2 - 4;
+      // Massive 7DTD-Scale Open World (900m x 900m — true long-range scavenging, towns & wild houses!)
+      this.worldSize = 900;
+      this.halfWorld = this.worldSize / 2 - 6;
 
       this.scene = new THREE.Scene();
       this.scene.background = new THREE.Color(0x131d17);
@@ -103,9 +103,10 @@ window.Game = window.Game || {};
       this.flashMaxTimer = 0.1;
       this.flashBaseIntensity = 0;
 
-      // Ground
+      // Ground + 7DTD-style Asphalt Highway Crossroads
       this.ground = G.Voxels.createGroundMesh(this.worldSize);
       this.scene.add(this.ground);
+      this.buildHighways();
 
       // Small scattered grass tufts (voxel depth detail)
       this.tuftGroup = new THREE.Group();
@@ -121,6 +122,8 @@ window.Game = window.Game || {};
       this.houseFade = 0;
       this.occludeRaycaster = new THREE.Raycaster();
 
+      this.wildHouses = [];
+      this.furniture = [];
       this.resources = [];
       this.props = [];
       this.structures = [];
@@ -230,6 +233,32 @@ window.Game = window.Game || {};
           Math.floor(window.innerHeight * dpr)
         );
       }
+    }
+
+    buildHighways() {
+      // Lightweight weathered asphalt highways + ring avenues spanning the 900m world (helps navigation!)
+      const roadMat = new THREE.MeshStandardMaterial({
+        color: 0x33383e,
+        roughness: 0.92,
+        metalness: 0.04,
+      });
+      const addRoad = (w, d, x, z) => {
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), roadMat);
+        m.rotation.x = -Math.PI / 2;
+        m.position.set(x, 0.022, z);
+        m.receiveShadow = true;
+        this.scene.add(m);
+      };
+      // Main N-S and E-W highways starting outside base clearing (18m..420m)
+      addRoad(6.2, 405, 0, -220);
+      addRoad(6.2, 405, 0, 220);
+      addRoad(405, 6.2, -220, 0);
+      addRoad(405, 6.2, 220, 0);
+      // Outer town ring loop at +/- 175m
+      addRoad(356, 5.2, 0, -175);
+      addRoad(356, 5.2, 0, 175);
+      addRoad(5.2, 356, -175, 0);
+      addRoad(5.2, 356, 175, 0);
     }
 
     buildGrassTufts() {
@@ -359,6 +388,10 @@ window.Game = window.Game || {};
     }
 
     resetWorld() {
+      this.wildHouses.forEach((wh) => this.scene.remove(wh.mesh));
+      this.wildHouses = [];
+      this.furniture.forEach((f) => this.scene.remove(f.mesh));
+      this.furniture = [];
       this.resources.forEach((r) => this.scene.remove(r.mesh));
       this.resources = [];
       this.props.forEach((p) => this.scene.remove(p.mesh));
@@ -387,10 +420,153 @@ window.Game = window.Game || {};
       this.flashLight.intensity = 0;
 
       this.buildHouse(0);
+      this.spawnWildHouses();
       this.spawnProps();
       this.spawnInitialResources();
       this.nightFactor = 0;
       this.targetNight = 0;
+    }
+
+    // --- 7DTD-Style Wild Exploreable Houses & Lootable Furniture (Deterministic so Host & Guests match!) ---
+    spawnWildHouses() {
+      const specs = [
+        // Near-mid outskirts (~45m - 95m) so players find their first houses quickly!
+        { variant: 'cabin', name: '郊外の廃民家', x: -46, z: -22, w: 8.4, d: 7.0 },
+        { variant: 'garage', name: '路肩のガレージ倉庫', x: 48, z: -24, w: 9.2, d: 7.4 },
+        { variant: 'shop', name: 'さびれた雑貨店', x: 26, z: 54, w: 9.6, d: 7.6 },
+        { variant: 'clinic', name: '町外れの診療所', x: -34, z: 62, w: 9.4, d: 7.4 },
+        { variant: 'cabin', name: '森のハンター小屋', x: -72, z: -68, w: 8.2, d: 6.8 },
+        { variant: 'bunker', name: '前線検問バンカー', x: 84, z: 22, w: 8.8, d: 7.4 },
+
+        // North Residential & Clinic Town (~155m - 210m)
+        { variant: 'cabin', name: '北住宅街・民家A', x: -28, z: -158, w: 8.8, d: 7.2 },
+        { variant: 'cabin', name: '北住宅街・民家B', x: 28, z: -158, w: 8.8, d: 7.2 },
+        { variant: 'clinic', name: '北中央クリニック', x: -56, z: -194, w: 10.2, d: 8.0 },
+        { variant: 'shop', name: '北スーパーマーケット', x: 54, z: -194, w: 10.6, d: 8.2 },
+        { variant: 'garage', name: '北町の整備工場', x: -18, z: -226, w: 9.8, d: 7.8 },
+        { variant: 'bunker', name: '北部軍用司令小屋', x: 24, z: -310, w: 9.6, d: 8.0 },
+
+        // South Commercial Town (~155m - 240m)
+        { variant: 'shop', name: '南通りのスーパー', x: -30, z: 158, w: 10.4, d: 8.0 },
+        { variant: 'cabin', name: '南住宅・古民家', x: 30, z: 158, w: 8.6, d: 7.2 },
+        { variant: 'clinic', name: '南救急診療所', x: 56, z: 196, w: 10.0, d: 7.8 },
+        { variant: 'garage', name: '南ガソリン整備所', x: -56, z: 196, w: 9.8, d: 7.6 },
+        { variant: 'bunker', name: '南部補給バンカー', x: -22, z: 295, w: 9.4, d: 7.8 },
+
+        // East Industrial & Military Zone (~155m - 330m)
+        { variant: 'garage', name: '東工業地帯・倉庫A', x: 158, z: -28, w: 10.6, d: 8.2 },
+        { variant: 'garage', name: '東工業地帯・倉庫B', x: 158, z: 30, w: 10.6, d: 8.2 },
+        { variant: 'shop', name: '東資材ホームセンター', x: 196, z: -56, w: 10.4, d: 8.0 },
+        { variant: 'bunker', name: '東軍用弾薬庫', x: 198, z: 54, w: 9.6, d: 8.0 },
+        { variant: 'bunker', name: '東最果て軍事基地', x: 320, z: -22, w: 11.0, d: 8.6 },
+
+        // West Military & Wilderness District (~155m - 330m)
+        { variant: 'cabin', name: '西郊外の農家', x: -158, z: -30, w: 8.8, d: 7.2 },
+        { variant: 'clinic', name: '西野戦救護所', x: -158, z: 32, w: 9.8, d: 7.8 },
+        { variant: 'bunker', name: '西軍用バンカーA', x: -198, z: -54, w: 9.6, d: 8.0 },
+        { variant: 'bunker', name: '西軍用バンカーB', x: -198, z: 54, w: 9.6, d: 8.0 },
+        { variant: 'garage', name: '西車両整備バンカー', x: -315, z: 24, w: 10.8, d: 8.4 },
+
+        // Four Corner Deep-Wilderness High-Value Outposts (~220m - 360m!)
+        { variant: 'bunker', name: '北東・秘密武器庫', x: 195, z: -195, w: 10.2, d: 8.2 },
+        { variant: 'cabin', name: '北東・湖畔の山荘', x: 295, z: -265, w: 9.0, d: 7.4 },
+        { variant: 'bunker', name: '北西・森林軍用砦', x: -195, z: -195, w: 10.2, d: 8.2 },
+        { variant: 'clinic', name: '北西・隔離研究施設', x: -290, z: -270, w: 10.4, d: 8.2 },
+        { variant: 'garage', name: '南東・大型物流倉庫', x: 195, z: 195, w: 10.8, d: 8.4 },
+        { variant: 'bunker', name: '南東・軍用補給廠', x: 295, z: 280, w: 10.4, d: 8.2 },
+        { variant: 'shop', name: '南西・廃モール別館', x: -195, z: 195, w: 10.6, d: 8.2 },
+        { variant: 'bunker', name: '南西・重武装バンカー', x: -295, z: 285, w: 10.6, d: 8.4 },
+      ];
+
+      const furnitureLayouts = {
+        cabin: [
+          { kind: 'shelf', rx: -0.34, rz: -0.34, rot: 0 },
+          { kind: 'crate_box', rx: 0.32, rz: -0.34, rot: 0 },
+          { kind: 'med_cabinet', rx: -0.36, rz: 0.14, rot: Math.PI / 2 },
+          { kind: 'shelf', rx: 0.36, rz: 0.14, rot: -Math.PI / 2 },
+        ],
+        clinic: [
+          { kind: 'med_cabinet', rx: -0.34, rz: -0.34, rot: 0 },
+          { kind: 'med_cabinet', rx: 0.0, rz: -0.34, rot: 0 },
+          { kind: 'shelf', rx: 0.34, rz: -0.34, rot: 0 },
+          { kind: 'crate_box', rx: -0.36, rz: 0.15, rot: Math.PI / 2 },
+        ],
+        garage: [
+          { kind: 'tool_cabinet', rx: -0.34, rz: -0.34, rot: 0 },
+          { kind: 'tool_cabinet', rx: 0.34, rz: -0.34, rot: 0 },
+          { kind: 'crate_box', rx: -0.36, rz: 0.16, rot: Math.PI / 2 },
+          { kind: 'shelf', rx: 0.36, rz: 0.16, rot: -Math.PI / 2 },
+        ],
+        shop: [
+          { kind: 'shelf', rx: -0.34, rz: -0.34, rot: 0 },
+          { kind: 'shelf', rx: 0.0, rz: -0.34, rot: 0 },
+          { kind: 'shelf', rx: 0.34, rz: -0.34, rot: 0 },
+          { kind: 'crate_box', rx: -0.36, rz: 0.14, rot: Math.PI / 2 },
+          { kind: 'med_cabinet', rx: 0.36, rz: 0.14, rot: -Math.PI / 2 },
+        ],
+        bunker: [
+          { kind: 'weapon_locker', rx: -0.34, rz: -0.34, rot: 0 },
+          { kind: 'weapon_locker', rx: 0.34, rz: -0.34, rot: 0 },
+          { kind: 'crate_box', rx: 0.0, rz: -0.34, rot: 0 },
+          { kind: 'tool_cabinet', rx: -0.36, rz: 0.14, rot: Math.PI / 2 },
+          { kind: 'med_cabinet', rx: 0.36, rz: 0.14, rot: -Math.PI / 2 },
+        ],
+      };
+
+      let fSeq = 1;
+      specs.forEach((sp, idx) => {
+        const wallH = sp.variant === 'bunker' ? 3.2 : 3.0;
+        const mesh = G.Voxels.createWildHouseMesh(sp.variant, sp.w, sp.d, wallH);
+        mesh.position.set(sp.x, 0, sp.z);
+        this.scene.add(mesh);
+
+        const wh = {
+          id: 'wh_' + (idx + 1),
+          name: sp.name,
+          variant: sp.variant,
+          x: sp.x,
+          z: sp.z,
+          w: sp.w,
+          d: sp.d,
+          hw: sp.w / 2,
+          hd: sp.d / 2,
+          doorW: 2.0,
+          mesh,
+        };
+        this.wildHouses.push(wh);
+
+        const layout = furnitureLayouts[sp.variant] || furnitureLayouts.cabin;
+        layout.forEach((fl) => {
+          const fx = sp.x + fl.rx * sp.w;
+          const fz = sp.z + fl.rz * sp.d;
+          const fMesh = G.Voxels.createFurnitureMesh(fl.kind);
+          fMesh.position.set(fx, 0.16, fz);
+          fMesh.rotation.y = fl.rot;
+          this.scene.add(fMesh);
+          this.furniture.push({
+            id: 'furn_' + fSeq++,
+            houseId: wh.id,
+            houseName: wh.name,
+            kind: fl.kind,
+            name: (G.FURNITURE_TYPES[fl.kind] && G.FURNITURE_TYPES[fl.kind].name) || '収納家具',
+            x: fx,
+            z: fz,
+            radius: 0.72,
+            looted: false,
+            mesh: fMesh,
+          });
+        });
+      });
+    }
+
+    isPointInsideWildHouse(x, z) {
+      for (let i = 0; i < this.wildHouses.length; i++) {
+        const wh = this.wildHouses[i];
+        if (Math.abs(x - wh.x) < wh.hw - 0.35 && Math.abs(z - wh.z) < wh.hd - 0.35) {
+          return wh;
+        }
+      }
+      return null;
     }
 
     buildHouse(levelIndex) {
@@ -632,7 +808,7 @@ window.Game = window.Game || {};
     }
 
     spawnInitialResources() {
-      this.spawnResourceNodes(170, 115);
+      this.spawnResourceNodes(560, 360);
     }
 
     spawnResourceNodes(targetTrees, targetRocks) {
@@ -640,30 +816,45 @@ window.Game = window.Game || {};
       let currentRocks = this.resources.filter((r) => r.type === 'rock').length;
 
       const tryPlace = (type) => {
-        for (let attempt = 0; attempt < 48; attempt++) {
+        for (let attempt = 0; attempt < 32; attempt++) {
           const angle = Math.random() * Math.PI * 2;
-          const dist = 11.5 + Math.random() * (this.halfWorld - 13.5);
+          // Distribute nicely across the entire 900x900m map (bias slightly so both near & far have plenty!)
+          const rNorm = Math.random() < 0.22 ? Math.random() * 0.25 : Math.sqrt(Math.random());
+          const dist = 12.5 + rNorm * (this.halfWorld - 16);
           const x = Math.cos(angle) * dist;
           const z = Math.sin(angle) * dist;
-          if (Math.abs(x) < 3.2 || Math.abs(z) < 3.2) continue;
+          // Keep main highways & ring roads clear!
+          if (Math.abs(x) < 4.5 || Math.abs(z) < 4.5) continue;
+          if (Math.abs(Math.abs(x) - 175) < 4.5 && Math.abs(z) < 182) continue;
+          if (Math.abs(Math.abs(z) - 175) < 4.5 && Math.abs(x) < 182) continue;
 
+          // Keep wild houses & their yards clear!
           let blocked = false;
-          for (const r of this.resources) {
-            if (Math.hypot(r.x - x, r.z - z) < 2.75) {
+          for (let wi = 0; wi < this.wildHouses.length; wi++) {
+            const wh = this.wildHouses[wi];
+            if (Math.abs(x - wh.x) < wh.hw + 3.2 && Math.abs(z - wh.z) < wh.hd + 3.8) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) continue;
+          for (let ri = 0; ri < this.resources.length; ri++) {
+            const r = this.resources[ri];
+            if (Math.abs(r.x - x) < 3.0 && Math.abs(r.z - z) < 3.0) {
               blocked = true;
               break;
             }
           }
           if (blocked) continue;
           for (const p of this.props) {
-            if (Math.hypot(p.x - x, p.z - z) < p.radius + 2.0) {
+            if (Math.hypot(p.x - x, p.z - z) < p.radius + 2.2) {
               blocked = true;
               break;
             }
           }
           if (blocked) continue;
           for (const s of this.structures) {
-            if (Math.hypot(s.x - x, s.z - z) < 2.5) {
+            if (Math.hypot(s.x - x, s.z - z) < 2.6) {
               blocked = true;
               break;
             }
@@ -671,10 +862,11 @@ window.Game = window.Game || {};
           if (blocked) continue;
 
           if (type === 'tree') {
-            const scale = 0.88 + Math.random() * 0.34;
+            const scale = 0.88 + Math.random() * 0.36;
             const mesh = G.Voxels.createTreeMesh(scale);
             mesh.position.set(x, 0, z);
             mesh.rotation.y = Math.random() * Math.PI * 2;
+            mesh.visible = Math.hypot(x, z) < 78;
             this.scene.add(mesh);
             this.resources.push({
               type: 'tree',
@@ -687,18 +879,21 @@ window.Game = window.Game || {};
               shake: 0,
             });
           } else {
-            // Farther expedition zones have much richer rare ores (sulfur & electronic crystals!)
+            // Farther expedition zones have much richer rare ores (iron, sulfur & electronic crystals!)
             const distFromBase = Math.hypot(x, z);
             const oRoll = Math.random();
             let oreKind = 'none';
-            if (distFromBase > 65) {
-              oreKind = oRoll < 0.18 ? 'none' : oRoll < 0.44 ? 'iron' : oRoll < 0.72 ? 'sulfur' : 'crystal';
+            if (distFromBase > 140) {
+              oreKind = oRoll < 0.14 ? 'none' : oRoll < 0.42 ? 'iron' : oRoll < 0.72 ? 'sulfur' : 'crystal';
+            } else if (distFromBase > 65) {
+              oreKind = oRoll < 0.22 ? 'none' : oRoll < 0.48 ? 'iron' : oRoll < 0.75 ? 'sulfur' : 'crystal';
             } else {
               oreKind = oRoll < 0.40 ? 'none' : oRoll < 0.70 ? 'iron' : oRoll < 0.88 ? 'sulfur' : 'crystal';
             }
             const mesh = G.Voxels.createRockMesh(oreKind);
             mesh.position.set(x, 0, z);
             mesh.rotation.y = Math.random() * Math.PI * 2;
+            mesh.visible = Math.hypot(x, z) < 78;
             this.scene.add(mesh);
             const rockHp = oreKind === 'crystal' ? 68 : oreKind === 'none' ? 44 : 56;
             this.resources.push({
@@ -771,6 +966,9 @@ window.Game = window.Game || {};
       for (const p of this.props) {
         if (Math.hypot(p.x - x, p.z - z) < p.radius + (buildType === 'watchtower' ? 2.2 : 0.9)) return false;
       }
+      for (const wh of this.wildHouses) {
+        if (Math.abs(x - wh.x) < wh.hw + pad && Math.abs(z - wh.z) < wh.hd + pad) return false;
+      }
       return true;
     }
 
@@ -789,6 +987,7 @@ window.Game = window.Game || {};
       const isWall =
         def.buildType === 'wood_wall' ||
         def.buildType === 'stone_wall' ||
+        def.buildType === 'steel_wall' ||
         def.buildType === 'window_wall' ||
         def.buildType === 'gate';
       const isWatchtower = def.buildType === 'watchtower';
@@ -965,7 +1164,49 @@ window.Game = window.Game || {};
         resolveAABB(bathP.x, bathP.z, 0.95, 0.58);
       }
 
-      for (const r of this.resources) {
+      // Fast Wild House walls + Interior Furniture collisions (only checks houses within 16m!)
+      for (let wi = 0; wi < this.wildHouses.length; wi++) {
+        const wh = this.wildHouses[wi];
+        if (Math.abs(entity.x - wh.x) > wh.hw + 3.0 || Math.abs(entity.z - wh.z) > wh.hd + 3.0) continue;
+        const wT = 0.44;
+        const dHalf = wh.doorW / 2 - 0.12;
+        const pushWh = (cx, cz, hx, hz) => {
+          const dx = entity.x - cx;
+          const dz = entity.z - cz;
+          const px = hx + radius - Math.abs(dx);
+          const pz = hz + radius - Math.abs(dz);
+          if (px > 0 && pz > 0) {
+            if (px < pz) entity.x += dx >= 0 ? px : -px;
+            else entity.z += dz >= 0 ? pz : -pz;
+          }
+        };
+        pushWh(wh.x, wh.z - wh.hd + wT / 2, wh.hw, wT / 2); // North
+        pushWh(wh.x - wh.hw + wT / 2, wh.z, wT / 2, wh.hd); // West
+        pushWh(wh.x + wh.hw - wT / 2, wh.z, wT / 2, wh.hd); // East
+        const sW = (wh.hw * 2 - dHalf * 2) / 2;
+        if (sW > 0.1) {
+          pushWh(wh.x - (wh.hw - sW / 2), wh.z + wh.hd - wT / 2, sW / 2, wT / 2);
+          pushWh(wh.x + (wh.hw - sW / 2), wh.z + wh.hd - wT / 2, sW / 2, wT / 2);
+        }
+      }
+
+      for (let fi = 0; fi < this.furniture.length; fi++) {
+        const fn = this.furniture[fi];
+        if (Math.abs(entity.x - fn.x) > 2.2 || Math.abs(entity.z - fn.z) > 2.2) continue;
+        const dx = entity.x - fn.x;
+        const dz = entity.z - fn.z;
+        const dist = Math.hypot(dx, dz);
+        const minD = radius + fn.radius;
+        if (dist < minD && dist > 0.0001) {
+          const push = minD - dist;
+          entity.x += (dx / dist) * push;
+          entity.z += (dz / dist) * push;
+        }
+      }
+
+      for (let ri = 0; ri < this.resources.length; ri++) {
+        const r = this.resources[ri];
+        if (Math.abs(entity.x - r.x) > 3.2 || Math.abs(entity.z - r.z) > 3.2) continue;
         const dx = entity.x - r.x;
         const dz = entity.z - r.z;
         const dist = Math.hypot(dx, dz);
@@ -977,7 +1218,9 @@ window.Game = window.Game || {};
         }
       }
 
-      for (const p of this.props) {
+      for (let pi = 0; pi < this.props.length; pi++) {
+        const p = this.props[pi];
+        if (Math.abs(entity.x - p.x) > 4.2 || Math.abs(entity.z - p.z) > 4.2) continue;
         const dx = entity.x - p.x;
         const dz = entity.z - p.z;
         const dist = Math.hypot(dx, dz);
@@ -1194,12 +1437,63 @@ window.Game = window.Game || {};
         }
       }
 
-      // 3) Solid Props (Trucks & Shootable Explosive Red Barrels!)
+      // 3) Wild House Exterior Walls (South doorway open so you can shoot in/out the doorway!)
+      for (let wi = 0; wi < this.wildHouses.length; wi++) {
+        const wh = this.wildHouses[wi];
+        if (Math.abs(ox - wh.x) > maxDist + wh.hw + 2 || Math.abs(oz - wh.z) > maxDist + wh.hd + 2) continue;
+        const wT = 0.44;
+        const dHalf = wh.doorW / 2;
+        const sW = Math.max(0.1, (wh.hw * 2 - dHalf * 2) / 2);
+        const whBoxes = [
+          [wh.x, wh.z - wh.hd + wT / 2, wh.hw, wT / 2],
+          [wh.x - wh.hw + wT / 2, wh.z, wT / 2, wh.hd],
+          [wh.x + wh.hw - wT / 2, wh.z, wT / 2, wh.hd],
+          [wh.x - (wh.hw - sW / 2), wh.z + wh.hd - wT / 2, sW / 2, wT / 2],
+          [wh.x + (wh.hw - sW / 2), wh.z + wh.hd - wT / 2, sW / 2, wT / 2],
+        ];
+        for (const [cx, cz, hx, hz] of whBoxes) {
+          const t = intersectAABB(ox, oz, dx, dz, cx, cz, hx, hz);
+          if (t > 0 && t < bestT) {
+            bestT = t;
+            best = { kind: 'wild_house', dist: t, x: ox + dx * t, z: oz + dz * t };
+          }
+        }
+      }
+
+      // 4) Trees & Rocks (Solid Bullet Collision! Trees stop shots even from 2F; rocks stop ground-level shots!)
+      for (let ri = 0; ri < this.resources.length; ri++) {
+        const r = this.resources[ri];
+        const vx = r.x - ox;
+        const vz = r.z - oz;
+        if (Math.abs(vx) > bestT + 2.5 || Math.abs(vz) > bestT + 2.5) continue;
+        if (highGround && r.type === 'rock') continue;
+        const proj = vx * dx + vz * dz;
+        if (proj <= 0.15 || proj >= bestT + 1.5) continue;
+        const hitR = r.type === 'tree' ? r.radius * 0.54 : r.radius * 0.88;
+        const perpSq = (vx * vx + vz * vz) - proj * proj;
+        const hitRSq = hitR * hitR;
+        if (perpSq <= hitRSq) {
+          const tHit = proj - Math.sqrt(Math.max(0, hitRSq - perpSq));
+          if (tHit > 0.1 && tHit < bestT) {
+            bestT = tHit;
+            best = {
+              kind: r.type === 'tree' ? 'tree' : 'rock',
+              dist: tHit,
+              x: ox + dx * tHit,
+              z: oz + dz * tHit,
+              resource: r,
+            };
+          }
+        }
+      }
+
+      // 5) Solid Props (Trucks & Shootable Explosive Red Barrels!)
       for (const pr of this.props) {
         if (pr.kind !== 'truck' && !pr.explosive) continue;
         if (highGround && pr.kind === 'truck') continue;
         const vx = pr.x - ox;
         const vz = pr.z - oz;
+        if (Math.abs(vx) > bestT + 3.0 || Math.abs(vz) > bestT + 3.0) continue;
         const proj = vx * dx + vz * dz;
         if (proj > 0.1 && proj < bestT) {
           const perp = Math.abs(vx * dz - vz * dx);
@@ -1977,11 +2271,49 @@ window.Game = window.Game || {};
         });
       }
 
-      // Resource hit shake & distance culling for high FPS across the huge 260m map!
-      for (const r of this.resources) {
-        const dRes = Math.hypot(r.x - playerPos.x, r.z - playerPos.z);
-        r.mesh.visible = dRes < 78;
-        if (!r.mesh.visible) continue;
+      // Wild Houses distance culling + Auto-hide roof when player walks inside (Top-Down mode)!
+      for (let wi = 0; wi < this.wildHouses.length; wi++) {
+        const wh = this.wildHouses[wi];
+        const dxW = wh.x - playerPos.x;
+        const dzW = wh.z - playerPos.z;
+        const vis = dxW * dxW + dzW * dzW < 96 * 96;
+        wh.mesh.visible = vis;
+        if (vis && wh.mesh.userData && wh.mesh.userData.roofGroup) {
+          const insideWh = Math.abs(dxW) < wh.hw + 0.25 && Math.abs(dzW) < wh.hd + 0.25;
+          wh.mesh.userData.roofGroup.visible = isFps ? true : !insideWh;
+        }
+      }
+
+      // Lootable Furniture culling + floating indicator animation
+      for (let fi = 0; fi < this.furniture.length; fi++) {
+        const fn = this.furniture[fi];
+        const dxF = fn.x - playerPos.x;
+        const dzF = fn.z - playerPos.z;
+        const vis = dxF * dxF + dzF * dzF < 78 * 78;
+        fn.mesh.visible = vis;
+        if (vis && !fn.looted && fn.mesh.userData && fn.mesh.userData.marker) {
+          fn.mesh.userData.marker.rotation.y += dt * 2.4;
+          fn.mesh.userData.marker.position.y =
+            (fn.kind === 'weapon_locker' ? 2.38 : 2.05) + Math.sin(this.lightTime * 4.2 + fi) * 0.1;
+        }
+      }
+
+      // Props distance culling
+      for (let pi = 0; pi < this.props.length; pi++) {
+        const pr = this.props[pi];
+        const dxP = pr.x - playerPos.x;
+        const dzP = pr.z - playerPos.z;
+        pr.mesh.visible = dxP * dxP + dzP * dzP < 92 * 92;
+      }
+
+      // Resource hit shake & distance culling for high FPS across the huge 900m map!
+      for (let ri = 0; ri < this.resources.length; ri++) {
+        const r = this.resources[ri];
+        const dxR = r.x - playerPos.x;
+        const dzR = r.z - playerPos.z;
+        const vis = dxR * dxR + dzR * dzR < 78 * 78;
+        r.mesh.visible = vis;
+        if (!vis) continue;
         if (r.shake > 0) {
           r.shake = Math.max(0, r.shake - dt * 6);
           r.mesh.position.x = r.x + Math.sin(r.shake * 40) * 0.12 * r.shake;

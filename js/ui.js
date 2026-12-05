@@ -29,6 +29,8 @@ window.Game = window.Game || {};
       this.game = game;
       this.activeTab = 'inventory';
       this.craftFilter = 'all';
+      this.craftSearch = '';
+      this.craftOnlyAvail = false;
       this.dragSource = null; // { cont, idx }
       this.lootLabelMap = new Map(); // dropId -> { el, count }
       this.altKeyHeld = false;
@@ -131,6 +133,9 @@ window.Game = window.Game || {};
         chestGrid: document.getElementById('chest-grid'),
         craftList: document.getElementById('craft-list'),
         craftChestNote: document.getElementById('craft-chest-note'),
+        craftSearchInput: document.getElementById('craft-search-input'),
+        btnCraftOnlyAvail: document.getElementById('btn-craft-only-avail'),
+        craftMatBar: document.getElementById('craft-mat-bar'),
         houseUpgradeContent: document.getElementById('house-upgrade-content'),
         customWeaponContent: document.getElementById('custom-weapon-content'),
         matSummaryGrid: document.getElementById('mat-summary-grid'),
@@ -369,7 +374,7 @@ window.Game = window.Game || {};
         });
       });
 
-      // Craft category filter
+      // Craft category filter + live search + craftable-only toggle
       document.querySelectorAll('.craft-cat').forEach((btn) => {
         btn.addEventListener('click', () => {
           document.querySelectorAll('.craft-cat').forEach((b) => b.classList.remove('active'));
@@ -378,6 +383,19 @@ window.Game = window.Game || {};
           this.renderCraftPane();
         });
       });
+      if (this.el.craftSearchInput) {
+        this.el.craftSearchInput.addEventListener('input', () => {
+          this.craftSearch = (this.el.craftSearchInput.value || '').trim().toLowerCase();
+          this.renderCraftPane();
+        });
+      }
+      if (this.el.btnCraftOnlyAvail) {
+        this.el.btnCraftOnlyAvail.addEventListener('click', () => {
+          this.craftOnlyAvail = !this.craftOnlyAvail;
+          this.el.btnCraftOnlyAvail.classList.toggle('active', this.craftOnlyAvail);
+          this.renderCraftPane();
+        });
+      }
 
       // Pause & GameOver buttons
       this.el.btnResume.addEventListener('click', () => {
@@ -899,6 +917,35 @@ window.Game = window.Game || {};
         chips.push(`<span class="compass-chip airdrop">📦 補給 ${ai.arrow}${ai.dist}m</span>`);
       }
 
+      // 3.5) Nearest Unlooted Wild House (7DTD Exploration Compass!)
+      const whList = (this.game.world && this.game.world.wildHouses) || [];
+      const furnList = (this.game.world && this.game.world.furniture) || [];
+      if (whList.length > 0 && !this.game.isNight) {
+        let nearestWh = null;
+        let bestWhD = Infinity;
+        for (let wi = 0; wi < whList.length; wi++) {
+          const wh = whList[wi];
+          // Check if house still has at least 1 unlooted furniture piece
+          let hasLoot = false;
+          for (let fi = 0; fi < furnList.length; fi++) {
+            if (furnList[fi].houseId === wh.id && !furnList[fi].looted) {
+              hasLoot = true;
+              break;
+            }
+          }
+          if (!hasLoot) continue;
+          const d = Math.hypot(wh.x - p.x, wh.z - p.z);
+          if (d < bestWhD) {
+            bestWhD = d;
+            nearestWh = wh;
+          }
+        }
+        if (nearestWh) {
+          const wi = dirArrow(nearestWh.x, nearestWh.z);
+          chips.push(`<span class="compass-chip wildhouse">🏚 廃屋 ${wi.arrow}${wi.dist}m</span>`);
+        }
+      }
+
       // 4) Latest Tactical Ping
       const pins = (this.game.world && this.game.world.pins) || [];
       if (pins.length > 0) {
@@ -985,8 +1032,23 @@ window.Game = window.Game || {};
         }
       }
 
-      // Inside house badge
-      this.el.insideBadge.classList.toggle('hidden', !p.insideHouse);
+      // Inside house / Wild house badge
+      const curWildHouse =
+        !p.insideHouse && this.game.world && this.game.world.isPointInsideWildHouse
+          ? this.game.world.isPointInsideWildHouse(p.x, p.z)
+          : null;
+      if (p.insideHouse) {
+        this.el.insideBadge.textContent = '家の中（左: チェスト / 奥: お風呂 / 右: 作業台）[E] で利用';
+        this.el.insideBadge.classList.remove('hidden');
+      } else if (curWildHouse) {
+        const remFurn = (this.game.world.furniture || []).filter(
+          (f) => f.houseId === curWildHouse.id && !f.looted
+        ).length;
+        this.el.insideBadge.textContent = `🏚 ${curWildHouse.name}（未漁りの家具 残り ${remFurn}個 / 近づいて [E]）`;
+        this.el.insideBadge.classList.remove('hidden');
+      } else {
+        this.el.insideBadge.classList.add('hidden');
+      }
 
       // Context prompt & 3D World Station Labels (Chest / Crafting Workbench / Bath)
       if (this.game.modalOpen || p.infected || p.downed || p.deadRespawnTimer > 0) {
@@ -1005,6 +1067,7 @@ window.Game = window.Game || {};
       const nearInfected = this.game.findNearbyInfectedPeer ? this.game.findNearbyInfectedPeer(3.3) : null;
       const nearBag = this.game.findNearbyDeathBag ? this.game.findNearbyDeathBag(3.0) : null;
       const nearAir = this.game.findNearbyAirdrop ? this.game.findNearbyAirdrop(3.2) : null;
+      const nearFurn = this.game.findNearbyFurniture ? this.game.findNearbyFurniture(2.75) : null;
 
       // Nearest drop check
       let nearDrop = null;
@@ -1030,6 +1093,10 @@ window.Game = window.Game || {};
         promptHtml = `<kbd class="prompt-key">E</kbd> 遺品バッグを回収（${nearBag.ownerName}の物資 ${nearBag.items.length}個・消滅なし）`;
       } else if (nearAir) {
         promptHtml = `<kbd class="prompt-key">E</kbd> 軍用補給物資（エアドロップ）を開封する！`;
+      } else if (nearFurn) {
+        promptHtml = nearFurn.looted
+          ? `この${nearFurn.name}はすでに空っぽです`
+          : `<kbd class="prompt-key">E</kbd> ${nearFurn.name} を漁る（武器・弾薬・布・素材など）`;
       } else if (nearDrop) {
         const def = G.ITEMS[nearDrop.itemId];
         const fuseTarget =
@@ -1642,20 +1709,73 @@ window.Game = window.Game || {};
     renderCraftPane() {
       const includeChest = this.game.player.insideHouse;
       this.el.craftChestNote.textContent = includeChest
-        ? '※ 家の中にいるため、チェスト内の素材も自動で消費できます'
-        : '※ 家の中に入ると、チェストの素材も直接クラフトに使えます';
+        ? '※ 家の中：チェスト内の素材も自動で消費できます（作成可能なものが上に並びます）'
+        : '※ 外でクラフト中（家の中ならチェスト素材も直接消費可能 / [C]で即開閉）';
 
-      const list = G.RECIPES.filter(
-        (r) => this.craftFilter === 'all' || r.category === this.craftFilter
-      );
+      // Owned material quick-glance bar (all 10 materials!)
+      if (this.el.craftMatBar) {
+        const allMats = [
+          'wood',
+          'stone',
+          'scrap',
+          'iron_ingot',
+          'cloth',
+          'duct_tape',
+          'gunpowder',
+          'electronics',
+          'mech_parts',
+          'antiseptic',
+        ];
+        this.el.craftMatBar.innerHTML = allMats
+          .map((mid) => {
+            const cnt = this.game.inv.countItem(mid, includeChest);
+            const mDef = G.ITEMS[mid];
+            return `<span class="craft-mat-pill${cnt === 0 ? ' zero' : ''}" title="${mDef.name}">${G.getItemIconSVG(mid)}${mDef.name}:${cnt}</span>`;
+          })
+          .join('');
+      }
+
+      const q = (this.craftSearch || '').toLowerCase();
+      let list = G.RECIPES.filter((r) => {
+        if (this.craftFilter !== 'all' && r.category !== this.craftFilter) return false;
+        const def = G.ITEMS[r.result];
+        if (!def) return false;
+        if (q) {
+          const hay = (def.name + ' ' + def.desc + ' ' + Object.keys(r.cost || {}).map((k) => (G.ITEMS[k] ? G.ITEMS[k].name : '')).join(' ')).toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }
+        if (this.craftOnlyAvail && !this.game.inv.hasMaterials(r.cost, includeChest)) return false;
+        return true;
+      });
+
+      // Sort craftable recipes to the top while preserving logical order within each group!
+      const withCraftable = list.map((rec, idx) => ({
+        rec,
+        idx,
+        maxTimes: this.game.inv.getMaxCraftTimes ? this.game.inv.getMaxCraftTimes(rec.cost, includeChest) : (this.game.inv.hasMaterials(rec.cost, includeChest) ? 1 : 0),
+      }));
+      withCraftable.sort((a, b) => {
+        const aOk = a.maxTimes > 0 ? 1 : 0;
+        const bOk = b.maxTimes > 0 ? 1 : 0;
+        if (bOk !== aOk) return bOk - aOk;
+        return a.idx - b.idx;
+      });
+
       this.el.craftList.innerHTML = '';
 
-      list.forEach((rec) => {
+      if (withCraftable.length === 0) {
+        this.el.craftList.innerHTML =
+          '<div class="locked-banner">条件に一致するレシピがありません（検索条件や「作成可能のみ」を解除してみてください）</div>';
+        return;
+      }
+
+      withCraftable.forEach(({ rec, maxTimes }) => {
         const def = G.ITEMS[rec.result];
-        const canCraft = this.game.inv.hasMaterials(rec.cost, includeChest);
+        const canCraft = maxTimes > 0;
+        const allowBatch = !rec.autoPerimeter && def.category !== 'attachment' && !!def.stackable;
 
         const row = document.createElement('div');
-        row.className = 'craft-row';
+        row.className = 'craft-row ' + (canCraft ? 'can-craft' : 'cannot-craft');
 
         let costHtml = '';
         for (const [mid, qty] of Object.entries(rec.cost)) {
@@ -1671,6 +1791,14 @@ window.Game = window.Game || {};
             : '';
         const btnLabel = rec.autoPerimeter ? '周囲に設置' : '作成';
 
+        const batchHtml =
+          allowBatch && maxTimes >= 2
+            ? `<div class="craft-batch-row">
+                ${maxTimes >= 5 ? `<button class="voxel-btn voxel-btn-mini btn-craft-5" title="5回まとめて作成">×5</button>` : ''}
+                <button class="voxel-btn voxel-btn-mini voxel-btn-amber btn-craft-max" title="作れるだけまとめて作成">MAX(${Math.min(50, maxTimes)})</button>
+              </div>`
+            : '';
+
         const rarityCls = def.rarity ? ' rarity-' + def.rarity : '';
         row.innerHTML = `
           <div class="craft-icon">${G.getItemIconSVG(rec.result)}</div>
@@ -1679,12 +1807,23 @@ window.Game = window.Game || {};
             <div class="craft-desc">${def.desc}</div>
             <div class="craft-costs">${costHtml}</div>
           </div>
-          <button class="voxel-btn voxel-btn-mini ${canCraft ? 'voxel-btn-green' : ''}" ${canCraft ? '' : 'disabled'}>${btnLabel}</button>
+          <div class="craft-btn-col">
+            <button class="voxel-btn voxel-btn-mini btn-craft-1 ${canCraft ? 'voxel-btn-green' : ''}" ${canCraft ? '' : 'disabled'}>${btnLabel}</button>
+            ${batchHtml}
+          </div>
         `;
 
-        row.querySelector('button').addEventListener('click', () => {
-          this.game.craftRecipe(rec.id);
+        row.querySelector('.btn-craft-1').addEventListener('click', () => {
+          this.game.craftRecipe(rec.id, 1);
         });
+        const btn5 = row.querySelector('.btn-craft-5');
+        if (btn5) {
+          btn5.addEventListener('click', () => this.game.craftRecipe(rec.id, 5));
+        }
+        const btnMax = row.querySelector('.btn-craft-max');
+        if (btnMax) {
+          btnMax.addEventListener('click', () => this.game.craftRecipe(rec.id, Math.min(50, maxTimes)));
+        }
 
         this.el.craftList.appendChild(row);
       });
@@ -1998,7 +2137,18 @@ window.Game = window.Game || {};
     }
 
     renderInfoPane() {
-      const mats = ['wood', 'stone', 'scrap', 'electronics', 'gunpowder'];
+      const mats = [
+        'wood',
+        'stone',
+        'scrap',
+        'iron_ingot',
+        'cloth',
+        'duct_tape',
+        'gunpowder',
+        'electronics',
+        'mech_parts',
+        'antiseptic',
+      ];
       const includeChest = this.game.player.insideHouse;
       this.el.matSummaryGrid.innerHTML = mats
         .map((id) => {

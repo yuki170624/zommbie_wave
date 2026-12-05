@@ -2178,4 +2178,92 @@ body.playing-cursor #game-canvas {
   gap: 10px;
 }
 
+/* Redesigned Easy-to-Use Workbench (Craft Pane) */
+.craft-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.craft-search-input {
+  flex: 1;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+}
+
+.craft-avail-toggle.active {
+  background: #2f7d47;
+  border-color: #6df296;
+  color: #fff;
+}
+
+.craft-filter-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.craft-mat-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 6px;
+  margin-bottom: 5px;
+  background: #10151a;
+  border: 1px solid #2b3540;
+}
+
+.craft-mat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  background: #182028;
+  border: 1px solid #303b47;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #cfd8e3;
+}
+
+.craft-mat-pill.zero {
+  opacity: 0.48;
+}
+
+.craft-mat-pill svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.craft-row.can-craft {
+  border-color: #3a6e4a;
+  border-left: 4px solid #52e88a;
+  background: #18221e;
+}
+
+.craft-row.cannot-craft {
+  opacity: 0.78;
+}
+
+.craft-btn-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+
+.craft-batch-row {
+  display: flex;
+  gap: 4px;
+}
+
+.compass-chip.wildhouse {
+  border-color: #d9a441;
+  color: #ffe399;
+}
+
+
 

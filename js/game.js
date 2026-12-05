@@ -217,6 +217,13 @@ window.Game = window.Game || {};
       window.addEventListener('keydown', (e) => {
         if (this.state === 'title') return;
         const code = e.code;
+        if (
+          e.target &&
+          (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') &&
+          code !== 'Escape'
+        ) {
+          return;
+        }
 
         if (code === 'Escape') {
           e.preventDefault();
@@ -260,6 +267,16 @@ window.Game = window.Game || {};
             this.closeModal();
           } else {
             this.openModal(this.player.insideHouse ? 'workbench' : 'inventory');
+          }
+          return;
+        }
+
+        if (code === 'KeyC' && !e.repeat) {
+          e.preventDefault();
+          if (this.modalOpen) {
+            this.closeModal();
+          } else {
+            this.openModal('workbench');
           }
           return;
         }
@@ -714,6 +731,7 @@ window.Game = window.Game || {};
             x: +a.x.toFixed(2),
             z: +a.z.toFixed(2),
           })),
+          lootedFurnitureIds: this.world.furniture.filter((f) => f.looted).map((f) => f.id),
         };
         localStorage.setItem(this.saveKey, JSON.stringify(payload));
         if (!silent && this.ui) {
@@ -894,6 +912,16 @@ window.Game = window.Game || {};
       if (Array.isArray(data.airdrops)) {
         data.airdrops.forEach((ad) => {
           this.spawnAirdrop(ad.x, ad.z, ad.id, true);
+        });
+      }
+
+      if (Array.isArray(data.lootedFurnitureIds)) {
+        const lootedSet = new Set(data.lootedFurnitureIds);
+        this.world.furniture.forEach((fn) => {
+          if (lootedSet.has(fn.id)) {
+            fn.looted = true;
+            G.Voxels.setFurnitureLootedVisual(fn.mesh, true);
+          }
         });
       }
 
@@ -1138,11 +1166,8 @@ window.Game = window.Game || {};
       }
     }
 
-    emitNoise(x, z, radius, showRing) {
+    emitNoise(x, z, radius) {
       if (radius <= 0) return;
-      if (showRing !== false && radius >= 8) {
-        this.world.spawnNoiseRing(x, z, radius);
-      }
       if (!this.net.isHost()) {
         if (this.net.isOnline() && radius >= 7) {
           this.net.sendAction('noise', { x: +x.toFixed(1), z: +z.toFixed(1), r: Math.round(radius) });
@@ -1446,6 +1471,123 @@ window.Game = window.Game || {};
       return true;
     }
 
+    // --- 7DTD-Style Wild House Furniture Looting (Shelves, Chests, Weapon Lockers, Med & Tool Cabinets!) ---
+    findNearbyFurniture(maxDist) {
+      const list = (this.world && this.world.furniture) || [];
+      let best = null;
+      let bestD = maxDist || 2.75;
+      for (let i = 0; i < list.length; i++) {
+        const fn = list[i];
+        if (Math.abs(fn.x - this.player.x) > 3.2 || Math.abs(fn.z - this.player.z) > 3.2) continue;
+        const d = Math.hypot(fn.x - this.player.x, fn.z - this.player.z);
+        if (d <= bestD) {
+          bestD = d;
+          best = fn;
+        }
+      }
+      return best;
+    }
+
+    rollWeightedLoot(table) {
+      if (!table || table.length === 0) return null;
+      let totalW = 0;
+      for (let i = 0; i < table.length; i++) totalW += table[i].w;
+      let r = Math.random() * totalW;
+      for (let i = 0; i < table.length; i++) {
+        r -= table[i].w;
+        if (r <= 0) return table[i];
+      }
+      return table[table.length - 1];
+    }
+
+    tryLootFurniture(fn) {
+      if (!fn) return false;
+      if (fn.looted) {
+        if (this.ui) this.ui.pushNotice(`この${fn.name}はすでに空っぽだ`, 'info');
+        return false;
+      }
+      fn.looted = true;
+      G.Voxels.setFurnitureLootedVisual(fn.mesh, true);
+
+      const table = G.FURNITURE_LOOT_TABLES[fn.kind] || G.FURNITURE_LOOT_TABLES.shelf;
+      const distBonus = Math.hypot(fn.x, fn.z) > 160 ? 1 : 0;
+      const rollCount = 2 + Math.floor(Math.random() * 2) + distBonus; // 2..4 items per container!
+      const gainedNames = [];
+      let droppedCount = 0;
+
+      for (let r = 0; r < rollCount; r++) {
+        const entry = this.rollWeightedLoot(table);
+        if (!entry || !G.ITEMS[entry.id]) continue;
+        const def = G.ITEMS[entry.id];
+        const qty = def.stackable
+          ? entry.min + Math.floor(Math.random() * (entry.max - entry.min + 1))
+          : 1;
+
+        // Try adding directly to player inventory (or auto-equip attachment / fuse duplicate gear!)
+        let handled = false;
+        if (def.category === 'attachment') {
+          const attRes = this.inv.autoEquipAttachment(entry.id);
+          if (attRes.status === 'equipped') {
+            gainedNames.push(`⚙${def.name}`);
+            handled = true;
+          }
+        } else if (!def.stackable && (def.category === 'weapon' || def.category === 'tool' || def.category === 'armor')) {
+          const fuseRes = this.inv.fuseDroppedEquipment(entry.id, null);
+          if (fuseRes) {
+            gainedNames.push(`★${def.name}Lv.${fuseRes.newLv}`);
+            handled = true;
+          }
+        }
+
+        if (!handled) {
+          const added = this.inv.addItem(entry.id, qty);
+          if (added > 0) {
+            gainedNames.push(def.stackable && added > 1 ? `${def.name}×${added}` : def.name);
+            if (added < qty) {
+              this.spawnDrop(entry.id, qty - added, this.player.x + (Math.random() - 0.5) * 0.8, this.player.z + (Math.random() - 0.5) * 0.8);
+              droppedCount++;
+            }
+          } else {
+            // Bag full -> drop neatly at player's feet so nothing is lost!
+            this.spawnDrop(entry.id, qty, this.player.x + (Math.random() - 0.5) * 0.8, this.player.z + (Math.random() - 0.5) * 0.8);
+            gainedNames.push(`${def.name}(足元)`);
+            droppedCount++;
+          }
+        }
+      }
+
+      G.sound.playPickup();
+      this.world.spawnParticles(fn.x, 1.0, fn.z, 0xffe484, 14, 3.6, 0.14);
+      this.syncPlayerVisuals();
+      if (this.ui) {
+        const summary = gainedNames.length > 0 ? gainedNames.join(' / ') : '何も見つからなかった';
+        this.ui.pushNotice(`📦 ${fn.name}を漁った：${summary}`, 'good');
+        if (droppedCount > 0) {
+          this.ui.pushNotice('バッグがいっぱいのアイテムは足元に落ちました（[F]で拾えます）', 'info');
+        }
+        this.ui.renderAll();
+      }
+      if (this.net && this.net.isOnline()) {
+        this.net.sendAction('furniture_loot', { id: fn.id });
+      }
+      return true;
+    }
+
+    restockAllFurniture() {
+      const list = (this.world && this.world.furniture) || [];
+      let count = 0;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].looted) {
+          list[i].looted = false;
+          G.Voxels.setFurnitureLootedVisual(list[i].mesh, false);
+          count++;
+        }
+      }
+      if (count > 0 && this.ui) {
+        this.ui.pushNotice(`各地の廃屋の棚・ロッカーに新しい物資が補充された！（${count}箇所）`, 'good');
+      }
+    }
+
     // --- Tactical Quick Ping ([Z] Key) ---
     placeQuickPing(customLabel, customColor) {
       let px = this.player.x;
@@ -1632,6 +1774,13 @@ window.Game = window.Game || {};
         return;
       }
 
+      // 3.5) Loot nearby Wild House Furniture (Shelves, Chests, Weapon Lockers, Med/Tool Cabinets!)
+      const nearFurn = this.findNearbyFurniture(2.75);
+      if (nearFurn) {
+        this.tryLootFurniture(nearFurn);
+        return;
+      }
+
       // 4) Check proximity to Chest, Bath or Workbench inside house
       if (this.player.insideHouse) {
         const cp = this.world.getChestWorldPos();
@@ -1685,21 +1834,79 @@ window.Game = window.Game || {};
       if (!item) return false;
       const def = G.ITEMS[item.id];
       if (!def || def.category !== 'consumable') return false;
+
+      // 1) Throwables (Molotov Cocktail & Frag Grenade!)
+      if (def.throwable) {
+        return this.throwExplosive(def, cont, idx);
+      }
+
+      // 2) Energy Drink (Refills Stamina + 60s Sprint Speed & Stamina Boost!)
+      if (def.staminaBoostSec) {
+        this.player.stamina = this.player.maxStamina || 100;
+        this.player.energyBoostTimer = Math.max(this.player.energyBoostTimer || 0, def.staminaBoostSec);
+        item.count -= 1;
+        if (item.count <= 0) this.inv.setSlot(cont, idx, null);
+        G.sound.playCure();
+        this.world.spawnParticles(this.player.x, (this.player.y || 0) + 1.2, this.player.z, 0x42d9ff, 14, 3.2, 0.14);
+        this.ui.pushNotice(`⚡ エナジードリンクを飲んだ！60秒間ダッシュ強化＆スタミナ全快！`, 'good');
+        this.ui.renderAll();
+        this.syncPlayerVisuals();
+        return true;
+      }
+
+      // 3) Field Repair Kit (Instantly repairs damaged House & nearby structures within 5m!)
+      if (def.repairAmount) {
+        let repairedAny = 0;
+        const amt = def.repairAmount;
+        const b = this.world.houseBounds;
+        const distHouse = Math.hypot(
+          Math.max(0, Math.abs(this.player.x) - b.hw),
+          Math.max(0, Math.abs(this.player.z) - b.hd)
+        );
+        if (distHouse <= 5.5 && this.house.hp < this.house.maxHp) {
+          this.house.hp = Math.min(this.house.maxHp, this.house.hp + amt);
+          this.net.sendAction('house_repair', { hp: this.house.hp });
+          repairedAny++;
+        }
+        for (const st of this.world.structures) {
+          if (st.hp < st.maxHp && Math.hypot(st.x - this.player.x, st.z - this.player.z) <= 5.5) {
+            st.hp = Math.min(st.maxHp, st.hp + amt);
+            repairedAny++;
+          }
+        }
+        if (repairedAny === 0) {
+          this.ui.pushNotice('周囲5m以内に修理が必要な家・建築物がありません', 'warn');
+          return false;
+        }
+        item.count -= 1;
+        if (item.count <= 0) this.inv.setSlot(cont, idx, null);
+        G.sound.playBuild();
+        this.world.spawnShockwaveRing(this.player.x, 0.25, this.player.z, 0xffe46b, 4.8, 0.38);
+        this.ui.pushNotice(`🔧 応急修理キットで周囲の拠点・建築物 ${repairedAny}箇所を +${amt} 修理した！`, 'good');
+        this.ui.renderAll();
+        this.syncPlayerVisuals();
+        return true;
+      }
+
+      // 4) Healing Items (Bandage / Medkit / First Aid Kit)
       if (def.healAmount || def.healPct) {
-        if (this.player.hp >= this.player.maxHp) {
+        if (this.player.hp >= this.player.maxHp && !def.curesInfection) {
           this.ui.pushNotice('HPはすでに満タンです', 'warn');
           return false;
         }
         const healAmt = Math.max(
-          def.healAmount || 55,
-          Math.round(this.player.maxHp * (def.healPct || 0.55))
+          def.healAmount || 32,
+          Math.round(this.player.maxHp * (def.healPct || 0.3))
         );
         this.player.hp = Math.min(this.player.maxHp, this.player.hp + healAmt);
+        if (def.curesInfection) {
+          this.player.stamina = this.player.maxStamina || 100;
+        }
         item.count -= 1;
         if (item.count <= 0) this.inv.setSlot(cont, idx, null);
         G.sound.playPickup();
-        this.world.spawnParticles(this.player.x, 1.2, this.player.z, 0x4de67b, 10, 2.5, 0.14);
-        this.ui.pushNotice(`HPを ${healAmt} 回復した`, 'good');
+        this.world.spawnParticles(this.player.x, (this.player.y || 0) + 1.2, this.player.z, 0x4de67b, 12, 2.8, 0.14);
+        this.ui.pushNotice(`${def.name}を使用！HPを ${Math.min(healAmt, this.player.maxHp)} 回復した`, 'good');
         this.ui.renderAll();
         this.syncPlayerVisuals();
         return true;
@@ -1707,8 +1914,68 @@ window.Game = window.Game || {};
       return false;
     }
 
-    // --- Crafting, House Upgrade & House Repair ---
-    craftRecipe(recipeId) {
+    throwExplosive(def, cont, idx) {
+      const item = this.inv.getSlot(cont, idx);
+      if (!item) return false;
+      const fx = Math.sin(this.player.yaw);
+      const fz = Math.cos(this.player.yaw);
+      const aimDist = Math.hypot(this.mouse.worldX - this.player.x, this.mouse.worldZ - this.player.z);
+      let throwDist =
+        this.viewMode === 'fps'
+          ? Math.min(def.range || 18, 14)
+          : Math.min(def.range || 18, Math.max(2.8, aimDist));
+      const obs = this.world.raycastObstacle(this.player.x, this.player.z, fx, fz, throwDist, this.player.y || 0, true);
+      if (obs && obs.dist < throwDist) throwDist = Math.max(0.6, obs.dist - 0.35);
+      const ix = this.player.x + fx * throwDist;
+      const iz = this.player.z + fz * throwDist;
+      const isMolotov = def.throwable === 'molotov';
+
+      item.count -= 1;
+      if (item.count <= 0) this.inv.setSlot(cont, idx, null);
+      this.player.swingTimer = 0.22;
+      G.sound.playExplosion();
+      this.world.spawnTracer(
+        this.player.x,
+        (this.player.y || 0) + 1.25,
+        this.player.z,
+        ix,
+        0.4,
+        iz,
+        isMolotov ? 0xff7b29 : 0xffe066,
+        0.12,
+        0.18
+      );
+      this.world.addCameraShake(isMolotov ? 0.32 : 0.65);
+      this.world.triggerFlashLight(ix, 1.5, iz, isMolotov ? 0xff7b29 : 0xff6e24, isMolotov ? 6.5 : 9.0, 0.35, 22);
+      this.world.spawnExplosionEffect(ix, iz, def.blastRadius || 4.5, !isMolotov);
+      if (isMolotov) {
+        this.world.spawnGroundDecal(ix, iz, 0xc9481a, 3.6, 0.72, 7.0);
+        this.world.spawnParticles(ix, 0.6, iz, 0xff8c29, 28, 5.5, 0.22);
+      }
+      this.emitNoise(ix, iz, isMolotov ? 22 : 38);
+
+      const blastR = def.blastRadius || 4.5;
+      for (const z of this.zombies) {
+        if (z.dead) continue;
+        const d = Math.hypot(z.x - ix, z.z - iz);
+        if (d <= blastR + z.radius) {
+          const falloff = Math.max(0.45, 1 - d / (blastR + 1.2));
+          const nx = (z.x - ix) / (d || 1);
+          const nz = (z.z - iz) / (d || 1);
+          this.damageZombie(z, Math.round((def.damage || 120) * falloff), nx * (isMolotov ? 0.6 : 2.6), nz * (isMolotov ? 0.6 : 2.6), false, isMolotov ? 'flame' : 'blast');
+          if (isMolotov) {
+            z.burnTimer = Math.max(z.burnTimer || 0, 6.5);
+            z.burnDps = Math.max(z.burnDps || 0, def.burnDps || 30);
+          }
+        }
+      }
+      this.syncPlayerVisuals();
+      this.ui.renderAll();
+      return true;
+    }
+
+    // --- Crafting (Supports Batch Craft x1 / x5 / MAX!), House Upgrade & House Repair ---
+    craftRecipe(recipeId, times) {
       const rec = G.RECIPES.find((r) => r.id === recipeId);
       if (!rec) return false;
       const includeChest = this.player.insideHouse;
@@ -1752,15 +2019,27 @@ window.Game = window.Game || {};
         return false;
       }
 
-      // Verify inventory space before consuming
-      const added = this.inv.addItem(rec.result, rec.count);
-      if (added <= 0) {
-        this.ui.pushNotice('インベントリに空きがありません', 'warn');
-        return false;
+      const maxPossible = this.inv.getMaxCraftTimes ? this.inv.getMaxCraftTimes(rec.cost, includeChest) : 1;
+      const targetTimes = Math.max(1, Math.min(maxPossible, def && def.stackable ? (times || 1) : 1));
+      let totalAdded = 0;
+
+      for (let t = 0; t < targetTimes; t++) {
+        if (!this.inv.hasMaterials(rec.cost, includeChest)) break;
+        const added = this.inv.addItem(rec.result, rec.count);
+        if (added <= 0) {
+          if (totalAdded === 0) {
+            this.ui.pushNotice('インベントリに空きがありません', 'warn');
+            return false;
+          }
+          break;
+        }
+        this.inv.consumeMaterials(rec.cost, includeChest);
+        totalAdded += added;
       }
-      this.inv.consumeMaterials(rec.cost, includeChest);
+
+      if (totalAdded <= 0) return false;
       G.sound.playBuild();
-      this.ui.pushNotice(`${def.name} x${added} を作成した`, 'good');
+      this.ui.pushNotice(`${def.name} ×${totalAdded} を作成した！`, 'good');
       this.syncPlayerVisuals();
       this.ui.renderAll();
       return true;
@@ -2445,20 +2724,31 @@ window.Game = window.Game || {};
           }
         }
 
-        // If bullet reaches a Wall or House Wall, stop tracer there, burst sparks & reduce its durability!
+        // If bullet reaches a Wall, Tree, Rock, Wild House or House Wall, stop tracer there & burst impact sparks!
         if (pierceLeft > 0 && obsHit) {
           endX = obsHit.x;
           endZ = obsHit.z;
           // Impact spark flash against surface
-          this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, isRailgun ? 0x6ee2ff : 0xffe484, 5, 4.2, 0.1, true);
-          if (obsHit.kind === 'barrel' && obsHit.prop) {
-            this.explodeBarrel(obsHit.prop, false);
-          } else if (obsHit.kind === 'wall' && obsHit.struct) {
-            this.damageStructure(obsHit.struct, stats.damage, obsHit.x, obsHit.z);
-          } else if (obsHit.kind === 'house') {
-            this.damageHouse(stats.damage, obsHit.x, obsHit.z);
-          } else if (obsHit.kind === 'prop') {
-            this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, 0xc8d2dc, 6, 4.0, 0.12, false);
+          if (obsHit.kind === 'tree') {
+            this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, 0x8f5f36, 6, 4.0, 0.12, false);
+            if (obsHit.resource) obsHit.resource.shake = 0.65;
+          } else if (obsHit.kind === 'rock') {
+            this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, 0xffe484, 6, 4.8, 0.1, true);
+            this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, 0x9aa4ad, 5, 3.8, 0.11, false);
+            if (obsHit.resource) obsHit.resource.shake = 0.55;
+          } else if (obsHit.kind === 'wild_house') {
+            this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, 0xd4c8b8, 5, 3.8, 0.11, false);
+          } else {
+            this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, isRailgun ? 0x6ee2ff : 0xffe484, 5, 4.2, 0.1, true);
+            if (obsHit.kind === 'barrel' && obsHit.prop) {
+              this.explodeBarrel(obsHit.prop, false);
+            } else if (obsHit.kind === 'wall' && obsHit.struct) {
+              this.damageStructure(obsHit.struct, stats.damage, obsHit.x, obsHit.z);
+            } else if (obsHit.kind === 'house') {
+              this.damageHouse(stats.damage, obsHit.x, obsHit.z);
+            } else if (obsHit.kind === 'prop') {
+              this.world.spawnDirectionalSpray(obsHit.x, 1.0, obsHit.z, -dx, -dz, 0xc8d2dc, 6, 4.0, 0.12, false);
+            }
           }
         }
 
@@ -2657,6 +2947,9 @@ window.Game = window.Game || {};
           const stoneBase = isPick ? 3 + Math.floor(Math.random() * 3) : 1;
           this.spawnDrop('scrap', Math.max(2, Math.round(scrapBase * mult)), r.x + 0.35, r.z + 0.25);
           this.spawnDrop('stone', Math.max(1, Math.round(stoneBase * mult)), r.x - 0.35, r.z - 0.25);
+          if (isPick && Math.random() < 0.55) {
+            this.spawnDrop('iron_ingot', Math.max(1, Math.round(1.5 * mult)), r.x, r.z + 0.45);
+          }
           this.world.spawnParticles(r.x, 1.1, r.z, 0xc8d4e0, 16, 4.4, 0.2);
         } else if (oreKind === 'sulfur') {
           const gpBase = isPick ? 5 + Math.floor(Math.random() * 4) : 2;
@@ -2669,6 +2962,9 @@ window.Game = window.Game || {};
           const scrapBase = isPick ? 3 + Math.floor(Math.random() * 2) : 1;
           this.spawnDrop('electronics', Math.max(1, Math.round(elBase * mult * 0.85)), r.x + 0.35, r.z + 0.25);
           this.spawnDrop('scrap', Math.max(1, Math.round(scrapBase * mult)), r.x - 0.35, r.z - 0.25);
+          if (isPick && Math.random() < 0.45) {
+            this.spawnDrop('mech_parts', Math.max(1, Math.round(1.2 * mult)), r.x, r.z - 0.45);
+          }
           this.world.spawnParticles(r.x, 1.1, r.z, 0x4ef2b8, 18, 4.6, 0.2);
         } else {
           const base = isPick ? 6 + Math.floor(Math.random() * 4) : 2;
@@ -2694,35 +2990,54 @@ window.Game = window.Game || {};
       this.airdrops.forEach((ad) => this.world.scene.remove(ad.mesh));
       this.airdrops = [];
 
-      // 1) Drop 2 Military Supply Airdrops into distant high-danger expedition zones (65..112m)!
-      for (let a = 0; a < 2; a++) {
-        const ang = (a === 0 ? 0 : Math.PI) + (Math.random() - 0.5) * 2.2;
-        const dist = 68 + Math.random() * 42;
+      // 1) Drop 3 Military Supply Airdrops across the huge 900x900m world (90..310m away)!
+      for (let a = 0; a < 3; a++) {
+        const ang = (a * Math.PI * 2) / 3 + (Math.random() - 0.5) * 1.4;
+        const dist = 90 + Math.random() * 220;
         this.spawnAirdrop(Math.cos(ang) * dist, Math.sin(ang) * dist);
       }
 
-      // 2) Populate 42 Daytime Roaming Zombies outside base safe-zone (26..118m away)
-      // Roamers NEVER attack the house; they react to player Scent (Bath) & Sound (Gunfire)!
-      const roamerCount = Math.min(56, 38 + (this.day - 1) * 4);
-      for (let i = 0; i < roamerCount; i++) {
-        const ang = Math.random() * Math.PI * 2;
-        const dist = 26 + Math.random() * 92;
-        const rx = Math.cos(ang) * dist;
-        const rz = Math.sin(ang) * dist;
-        let type = 'normal';
+      // 2) Spawn 2-3 Guardian Roamer Zombies around each Wild House (7DTD POI sleepers!)
+      const pickRoamerType = (dist) => {
         const r = Math.random();
-        if (dist > 70) {
-          if (r < 0.16) type = 'brute';
-          else if (r < 0.36) type = 'berserker';
-          else if (r < 0.55) type = 'dog';
-          else if (r < 0.74) type = 'fast';
-          else if (r < 0.88) type = 'crawler';
+        if (dist > 170) {
+          if (r < 0.20) return 'brute';
+          if (r < 0.42) return 'berserker';
+          if (r < 0.60) return 'dog';
+          if (r < 0.78) return 'fast';
+          if (r < 0.90) return 'crawler';
+        } else if (dist > 75) {
+          if (r < 0.14) return 'brute';
+          if (r < 0.32) return 'berserker';
+          if (r < 0.50) return 'dog';
+          if (r < 0.70) return 'fast';
+          if (r < 0.86) return 'crawler';
         } else {
-          if (r < 0.12 && this.day >= 2) type = 'berserker';
-          else if (r < 0.28) type = 'fast';
-          else if (r < 0.48) type = 'crawler';
+          if (r < 0.12 && this.day >= 2) return 'berserker';
+          if (r < 0.28) return 'fast';
+          if (r < 0.48) return 'crawler';
         }
-        this.spawnZombie(type, { x: rx, z: rz, isRoamer: true });
+        return 'normal';
+      };
+
+      const whList = this.world.wildHouses || [];
+      for (let wi = 0; wi < whList.length; wi++) {
+        const wh = whList[wi];
+        const dist = Math.hypot(wh.x, wh.z);
+        const guards = wh.variant === 'bunker' ? 3 : 2;
+        for (let g = 0; g < guards; g++) {
+          const gx = wh.x + (Math.random() - 0.5) * (wh.w + 7);
+          const gz = wh.z + wh.hd + 2.2 + Math.random() * 5.5;
+          this.spawnZombie(pickRoamerType(dist), { x: gx, z: gz, isRoamer: true });
+        }
+      }
+
+      // 3) Populate wilderness roaming zombies along roads & forests (30..360m away)
+      const wildCount = Math.min(55, 36 + (this.day - 1) * 4);
+      for (let i = 0; i < wildCount; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = 30 + Math.random() * 330;
+        this.spawnZombie(pickRoamerType(dist), { x: Math.cos(ang) * dist, z: Math.sin(ang) * dist, isRoamer: true });
       }
     }
 
@@ -2742,8 +3057,11 @@ window.Game = window.Game || {};
       }
 
       if (this.net.isHost()) {
-        this.world.spawnResourceNodes(170, 115);
+        this.world.spawnResourceNodes(560, 360);
         this.spawnDayExpeditionContent();
+        if (dayNum > 1 && (dayNum - 1) % 3 === 0) {
+          this.restockAllFurniture();
+        }
         this.saveGame(true);
       }
 
@@ -3030,13 +3348,16 @@ window.Game = window.Game || {};
         return;
       }
 
-      // Reduced material drop rate (34%) so floor stays clean and mining/chopping feels rewarding!
-      if (roll < 0.34) {
+      // Material drop rate (38% — includes Cloth, Duct Tape, Antiseptic, Forged Iron & Mech Parts!)
+      if (roll < 0.38) {
         const matRoll = Math.random();
-        if (matRoll < 0.25) this.spawnDrop('wood', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
-        else if (matRoll < 0.48) this.spawnDrop('stone', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
-        else if (matRoll < 0.72) this.spawnDrop('scrap', Math.max(2, Math.round((2 + Math.random() * 2) * lootScale)), z.x, z.z);
+        if (matRoll < 0.22) this.spawnDrop('cloth', Math.max(1, Math.round((1.5 + Math.random() * 2) * Math.min(3, lootScale))), z.x, z.z);
+        else if (matRoll < 0.38) this.spawnDrop('wood', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.52) this.spawnDrop('stone', Math.max(2, Math.round((2 + Math.random() * 2.5) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.68) this.spawnDrop('scrap', Math.max(2, Math.round((2 + Math.random() * 2) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.78) this.spawnDrop('duct_tape', Math.max(1, Math.round((1 + Math.random() * 1.5) * Math.min(3, lootScale))), z.x, z.z);
         else if (matRoll < 0.87) this.spawnDrop('gunpowder', Math.max(2, Math.round((2 + Math.random() * 2) * lootScale)), z.x, z.z);
+        else if (matRoll < 0.93) this.spawnDrop('antiseptic', 1, z.x, z.z);
         else this.spawnDrop('electronics', Math.max(1, Math.round((1 + Math.random() * 1.2) * lootScale * 0.7)), z.x, z.z);
       }
 
@@ -3481,19 +3802,25 @@ window.Game = window.Game || {};
         }
 
         const len = Math.hypot(mx, mz);
+        if (this.player.energyBoostTimer > 0) {
+          this.player.energyBoostTimer = Math.max(0, this.player.energyBoostTimer - dt);
+        }
+        const boosted = (this.player.energyBoostTimer || 0) > 0;
         const wantsSprint =
           len > 0 &&
           !this.player.isAiming &&
           (this.keys['ShiftLeft'] || this.keys['ShiftRight']) &&
           (this.player.stamina || 0) > 2;
         if (wantsSprint) {
-          this.player.stamina = Math.max(0, (this.player.stamina || 0) - 26 * dt);
+          this.player.stamina = Math.max(0, (this.player.stamina || 0) - (boosted ? 13 : 26) * dt);
         } else {
-          this.player.stamina = Math.min(this.player.maxStamina || 100, (this.player.stamina || 0) + 21 * dt);
+          this.player.stamina = Math.min(this.player.maxStamina || 100, (this.player.stamina || 0) + (boosted ? 30 : 21) * dt);
         }
 
         const moveSpeed =
-          this.player.speed * (this.player.isAiming ? 0.56 : wantsSprint ? 1.48 : 1.0);
+          this.player.speed *
+          (boosted ? 1.18 : 1.0) *
+          (this.player.isAiming ? 0.56 : wantsSprint ? 1.48 : 1.0);
         this.player.moving = len > 0;
         if (len > 0) {
           mx /= len;
@@ -3981,6 +4308,7 @@ window.Game = window.Game || {};
           z: b.z,
           items: b.items,
         })),
+        lootedFurnitureIds: this.world.furniture.filter((f) => f.looted).map((f) => f.id),
       };
     }
 
@@ -4018,6 +4346,15 @@ window.Game = window.Game || {};
         init.deathBags.forEach((b) => {
           if (!this.deathBags.some((ex) => ex.id === b.id)) {
             this.spawnDeathBag(b.x, b.z, b.items, b.ownerName, b.id, true);
+          }
+        });
+      }
+      if (Array.isArray(init.lootedFurnitureIds)) {
+        const lSet = new Set(init.lootedFurnitureIds);
+        this.world.furniture.forEach((fn) => {
+          if (lSet.has(fn.id)) {
+            fn.looted = true;
+            G.Voxels.setFurnitureLootedVisual(fn.mesh, true);
           }
         });
       }
@@ -4442,6 +4779,12 @@ window.Game = window.Game || {};
         if (idx !== -1) {
           this.world.scene.remove(this.deathBags[idx].mesh);
           this.deathBags.splice(idx, 1);
+        }
+      } else if (action === 'furniture_loot') {
+        const fn = this.world.furniture.find((f) => f.id === payload.id);
+        if (fn && !fn.looted) {
+          fn.looted = true;
+          G.Voxels.setFurnitureLootedVisual(fn.mesh, true);
         }
       }
     }

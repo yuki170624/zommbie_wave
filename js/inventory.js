@@ -205,7 +205,7 @@ window.Game = window.Game || {};
       const baseDef = def.defense || 0.15;
       // Smoothly approaches up to ~0.44 per armor piece (up to 86% combined with both slots)
       const defense = Math.min(0.44, baseDef + (1 - baseDef) * (1 - Math.exp(-(lv - 1) * 0.022)) * 0.36);
-      const hpBonus = Math.round((lv - 1) * 18 + Math.pow(lv - 1, 1.42) * 3.8);
+      const hpBonus = (def.hpBonusBase || 0) + Math.round((lv - 1) * 18 + Math.pow(lv - 1, 1.42) * 3.8);
       // Infection resistance per armor piece: Lv.1 (~15-22%) -> Lv.100 (~44%)
       const baseRes = Math.min(0.24, baseDef * 0.9);
       const infectionResist = Math.min(0.45, baseRes + (0.45 - baseRes) * (1 - Math.exp(-(lv - 1) * 0.028)));
@@ -722,6 +722,17 @@ window.Game = window.Game || {};
         if (this.countItem(id, includeChest) < qty) return false;
       }
       return true;
+    }
+
+    getMaxCraftTimes(costObj, includeChest) {
+      if (!costObj) return 1;
+      let maxT = 999;
+      for (const [id, qty] of Object.entries(costObj)) {
+        if (qty <= 0) continue;
+        const have = this.countItem(id, includeChest);
+        maxT = Math.min(maxT, Math.floor(have / qty));
+      }
+      return Math.max(0, maxT);
     }
 
     consumeMaterials(costObj, includeChest) {

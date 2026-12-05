@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VOXEL BARRACK DEFENSE - 拠点防衛サバイバル</title>
-  <link rel="stylesheet" href="css/style.css?v=280" />
+  <link rel="stylesheet" href="css/style.css?v=290" />
 </head>
 <body>
   <canvas id="game-canvas"></canvas>
@@ -24,10 +24,10 @@
     <div class="title-left-column">
       <div class="title-eyebrow">
         <span>VOXEL BARRACK DEFENSE</span>
-        <span class="title-version-badge">Ver. 2.8.0</span>
+        <span class="title-version-badge">Ver. 2.9.0</span>
       </div>
       <h1 class="title-heading">バラック・<br />ディフェンス</h1>
-      <p class="title-sub">昼は広大な世界で遠征・建築、夜は10ウェーブの夜襲を耐え抜け。</p>
+      <p class="title-sub">広大な900m世界の廃屋を漁り、クラフト＆建築で10ウェーブの夜襲を生き抜け。</p>
 
       <div class="voxel-panel title-card">
         <label class="field-label" for="callsign-input">コールサイン</label>
@@ -85,11 +85,11 @@
         <div><span>Z / G</span> ピン / 昼→夜スキップ</div>
         <div><span>R / 1~6</span> リロード・回転 / 切替</div>
         <div><span>F / X</span> 拾う / 手持ちを捨てる</div>
-        <div><span>E</span> チェスト・作業台・お風呂・蘇生</div>
-        <div><span>Tab / Esc</span> 荷物 / メニュー</div>
+        <div><span>E</span> チェスト・作業台・お風呂・家具漁り・蘇生</div>
+        <div><span>C / Tab</span> クラフト台 / 荷物・メニュー</div>
       </div>
     </div>
-    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.8.0</div>
+    <div class="title-version-corner">VOXEL BARRACK DEFENSE Ver. 2.9.0</div>
   </div>
 
   <!-- ================= IN-GAME HUD ================= -->
@@ -167,7 +167,7 @@
     <div class="hud-bottom-left">
       <div id="hotbar-list" class="hotbar-vertical"></div>
       <div class="hud-keyhints">
-        [Shift] ダッシュ ・ [Z] ピン ・ [V] 視点 ・ [1~6] 切替 ・ [F] 拾う ・ [E] 調べる/お風呂/蘇生
+        [Shift] ダッシュ ・ [C] クラフト ・ [Z] ピン ・ [V] 視点 ・ [F] 拾う ・ [E] 漁る/お風呂/蘇生
       </div>
     </div>
 
@@ -221,19 +221,24 @@
             <div id="chest-grid" class="item-grid grid-6"></div>
           </div>
 
-          <!-- Craft View -->
+          <!-- Craft View (Redesigned Easy-to-Use Workbench!) -->
           <div id="pane-craft" class="tab-pane hidden">
-            <div class="pane-title-row">
-              <h3>クラフト</h3>
-              <div class="craft-filter-btns">
-                <button class="craft-cat active" data-cat="all">すべて</button>
-                <button class="craft-cat" data-cat="defense">塀・罠</button>
-                <button class="craft-cat" data-cat="weapon">武器</button>
-                <button class="craft-cat" data-cat="tool">ツール</button>
-                <button class="craft-cat" data-cat="attachment">パーツ</button>
-                <button class="craft-cat" data-cat="supply">弾薬・装備</button>
-              </div>
+            <div class="craft-toolbar">
+              <input id="craft-search-input" class="voxel-input craft-search-input" type="text" placeholder="🔍 レシピを検索（例: 布, 壁, 罠, 弾, 火炎...）" autocomplete="off" />
+              <button type="button" id="btn-craft-only-avail" class="voxel-btn voxel-btn-mini craft-avail-toggle" title="今すぐ作れるレシピだけ表示">作成可能のみ</button>
             </div>
+            <div class="craft-filter-btns">
+              <button class="craft-cat active" data-cat="all">すべて</button>
+              <button class="craft-cat" data-cat="building">建築・壁</button>
+              <button class="craft-cat" data-cat="trap">罠・防衛</button>
+              <button class="craft-cat" data-cat="weapon">武器・投擲</button>
+              <button class="craft-cat" data-cat="medical">回復・防具</button>
+              <button class="craft-cat" data-cat="ammo">弾薬</button>
+              <button class="craft-cat" data-cat="attachment">パーツ</button>
+              <button class="craft-cat" data-cat="material">素材加工</button>
+              <button class="craft-cat" data-cat="tool">ツール</button>
+            </div>
+            <div id="craft-mat-bar" class="craft-mat-bar"></div>
             <div class="craft-note" id="craft-chest-note"></div>
             <div id="craft-list" class="craft-list"></div>
           </div>
@@ -364,14 +369,14 @@
   <!-- Scripts (works both on http://localhost and file://) -->
   <script src="lib/three.min.js"></script>
   <script src="lib/peerjs.min.js"></script>
-  <script src="js/data.js?v=280"></script>
-  <script src="js/sound.js?v=280"></script>
-  <script src="js/inventory.js?v=280"></script>
-  <script src="js/voxels.js?v=280"></script>
-  <script src="js/postfx.js?v=280"></script>
-  <script src="js/world.js?v=280"></script>
-  <script src="js/net.js?v=280"></script>
-  <script src="js/game.js?v=280"></script>
-  <script src="js/ui.js?v=280"></script>
+  <script src="js/data.js?v=290"></script>
+  <script src="js/sound.js?v=290"></script>
+  <script src="js/inventory.js?v=290"></script>
+  <script src="js/voxels.js?v=290"></script>
+  <script src="js/postfx.js?v=290"></script>
+  <script src="js/world.js?v=290"></script>
+  <script src="js/net.js?v=290"></script>
+  <script src="js/game.js?v=290"></script>
+  <script src="js/ui.js?v=290"></script>
 </body>
 </html>
